@@ -18,7 +18,9 @@ export type TransportMode =
 
 export type AspectRatioId = '9:16' | '4:5' | '1:1' | '16:9';
 
-export type CameraMode = 'cinematic' | 'top-down';
+export type CameraMode = 'cinematic' | 'top-down' | 'follow';
+
+export type RouteStyleId = 'solid' | 'glow' | 'dashed';
 
 export type DistanceUnit = 'km' | 'mi';
 
@@ -33,6 +35,15 @@ export type RouteColorMode =
   | '#06B6D4'
   | string;
 
+export type MusicPresetId = 'none' | 'ambient-horizon' | 'travel-pulse' | 'custom';
+
+export interface MusicTrackState {
+  preset: MusicPresetId;
+  name: string;
+  volume: number; // 0..1
+  customArrayBuffer?: ArrayBuffer | null;
+}
+
 export interface TripStop {
   id: string;
   name: string;
@@ -43,8 +54,10 @@ export interface TripStop {
   lat: number;
   lng: number;
   dateLabel?: string; // e.g. '14 Feb'
+  note?: string; // optional short travel note/caption
   transportFromPrev: TransportMode; // transport used to arrive at this stop from previous
   photoUrl?: string; // optional data URL or object URL for stop memory card
+  roadPath?: Array<[number, number]>; // optional real road/track [lat, lng][] from OSRM or GPX/KML
 }
 
 export interface TripSettings {
@@ -56,6 +69,7 @@ export interface TripSettings {
   introSpin: boolean;
   outroSummary: boolean;
   cameraMode: CameraMode;
+  routeStyle: RouteStyleId;
   routeColor: RouteColorMode;
   showBorders: boolean;
   showVisitedPins: boolean;
@@ -112,6 +126,7 @@ export interface LegMetrics {
   startTime: number;
   endTime: number;
   dwellEndTime: number;
+  roadPath?: Array<[number, number]>;
 }
 
 export interface ExportOptions {

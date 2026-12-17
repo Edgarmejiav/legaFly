@@ -1,16 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Building2, Loader2, MapPin, Plus, Search, X } from 'lucide-react';
-import type { CityEntry } from '../types';
+import { Building2, Loader2, MapPin, Plus, Search, Wand2, X } from 'lucide-react';
+import type { CityEntry, TripStop } from '../types';
 import {
   countryCodeToFlag,
   ISO2_TO_NUMERIC,
   POPULAR_CITIES,
 } from '../data/cities';
+import { parseNaturalRoute } from '../utils/tripParser';
 
 interface PlaceSearchModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSelectPlace: (place: CityEntry) => void;
+  onImportParsedStops?: (stops: TripStop[], replace: boolean) => void;
   insertLabel?: string;
 }
 
@@ -34,9 +36,14 @@ export const PlaceSearchModal: React.FC<PlaceSearchModalProps> = ({
   isOpen,
   onClose,
   onSelectPlace,
+  onImportParsedStops,
   insertLabel,
 }) => {
+  const [mode, setMode] = useState<'search' | 'quick'>('search');
   const [query, setQuery] = useState('');
+  const [quickText, setQuickText] = useState('');
+  const [quickParsing, setQuickParsing] = useState(false);
+  const [quickError, setQuickError] = useState<string | null>(null);
   const [remoteResults, setRemoteResults] = useState<CityEntry[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [recentlyAdded, setRecentlyAdded] = useState<string | null>(null);
@@ -44,7 +51,9 @@ export const PlaceSearchModal: React.FC<PlaceSearchModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
+      setMode('search');
       setQuery('');
+      setQuickError(null);
       setRemoteResults([]);
       setRecentlyAdded(null);
       setTimeout(() => inputRef.current?.focus(), 40);
@@ -145,6 +154,30 @@ export const PlaceSearchModal: React.FC<PlaceSearchModalProps> = ({
     setTimeout(() => setRecentlyAdded(null), 1100);
   };
 
+  const handleParseQuickRoute = async (replace: boolean) => {
+    if (!quickText.trim() || !onImportParsedStops) return;
+    setQuickParsing(true);
+    setQuickError(null);
+    try {
+      const { stops, unresolved } = await parseNaturalRoute(quickText);
+      if (stops.length === 0) {
+        setQuickError('No reconocimos ninguna ciudad. Prueba con: "Madrid a París en tren, luego Roma".');
+        return;
+      }
+      onImportParsedStops(stops, replace);
+      if (unresolved.length > 0) {
+        setQuickError(`Se añadieron ${stops.length} paradas. No se encontró: ${unresolved.join(', ')}.`);
+      } else {
+        setQuickText('');
+        onClose();
+      }
+    } catch {
+      setQuickError('Error al analizar la ruta.');
+    } finally {
+      setQuickParsing(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
@@ -154,7 +187,7 @@ export const PlaceSearchModal: React.FC<PlaceSearchModalProps> = ({
         className="w-full max-w-[460px] rounded-[24px] bg-[#14161B] border border-white/12 shadow-[0_24px_80px_rgba(0,0,0,0.75)] overflow-hidden flex flex-col max-h-[82vh]"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header matching FlyCut Add Stop sheet */}
+        {/* Header */}
         <div className="flex items-center justify-between px-5 pt-4 pb-3 border-b border-white/8">
           <div>
             <h2 className="text-[16px] font-bold text-white">
@@ -175,6 +208,72 @@ export const PlaceSearchModal: React.FC<PlaceSearchModalProps> = ({
           </button>
         </div>
 
+        {/* Mode Switcher: Search City | Quick Text Route */}
+        {onImportParsedStops && !insertLabel?.includes('intermedia') && (
+          <div className="px-4 pt-3">
+            <div className="grid grid-cols-2 p-1 rounded-full bg-[#1C1F26] border border-white/6">
+              <button
+                type="button"
+                onClick={() => setMode('search')}
+                className={`py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+                  mode === 'search' ? 'bg-white text-[#090A0C]' : 'text-[#8E95A2] hover:text-white'
+                }`}
+              >
+                Buscar lugar
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('quick')}
+                className={`py-1.5 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                  mode === 'quick' ? 'bg-white text-[#090A0C]' : 'text-[#8E95A2] hover:text-white'
+                }`}
+              >
+                <Wand2 className="w-3.5 h-3.5" />
+                <span>Escribir ruta rápida</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {mode === 'quick' ? (
+          <div className="p-4 space-y-3">
+            <p className="text-xs text-[#9AA1AE] leading-relaxed">
+              Escribe tu viaje en español o inglés indicando transportes (avión, tren, coche, bus o barco):
+            </p>
+            <textarea
+              value={quickText}
+              onChange={(e) => setQuickText(e.target.value)}
+              rows={4}
+              placeholder="Ej. Madrid a París en tren, luego Ámsterdam en coche, luego Milán en tren y Tokio en avión"
+              className="w-full p-3.5 rounded-2xl bg-[#1C1F26] border border-white/10 text-sm text-white placeholder-[#6F7684] focus:outline-none focus:border-white/30 resize-none"
+            />
+            {quickError && (
+              <p className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/20 px-3 py-2 rounded-xl">
+                {quickError}
+              </p>
+            )}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={quickParsing || !quickText.trim()}
+                onClick={() => handleParseQuickRoute(true)}
+                className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-full bg-white text-[#090A0C] text-xs font-bold hover:bg-white/90 disabled:opacity-40 transition cursor-pointer"
+              >
+                {quickParsing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
+                <span>Crear nueva ruta</span>
+              </button>
+              <button
+                type="button"
+                disabled={quickParsing || !quickText.trim()}
+                onClick={() => handleParseQuickRoute(false)}
+                className="py-2.5 px-3 rounded-full bg-[#242832] hover:bg-[#2E3340] text-white text-xs font-semibold disabled:opacity-40 transition cursor-pointer"
+              >
+                Añadir al final
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
         {/* Search Input */}
         <div className="p-4 pb-2">
           <div className="relative flex items-center">
@@ -289,6 +388,8 @@ export const PlaceSearchModal: React.FC<PlaceSearchModalProps> = ({
             </div>
           )}
         </div>
+          </>
+        )}
       </div>
     </div>
   );

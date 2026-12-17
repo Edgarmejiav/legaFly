@@ -57,7 +57,8 @@ export function loadSatelliteImage(): Promise<HTMLImageElement | null> {
     img.onerror = () => {
       resolve(null);
     };
-    img.src = '/textures/earth-satellite.jpg';
+    const baseUrl = import.meta.env.BASE_URL || '/';
+    img.src = `${baseUrl}textures/earth-satellite.jpg`;
   });
 
   return satelliteLoadingPromise;

@@ -1,5 +1,13 @@
-import React from 'react';
-import type { AspectRatioId, CameraMode, TripSettings } from '../types';
+import React, { useRef } from 'react';
+import { Music, Upload } from 'lucide-react';
+import type {
+  AspectRatioId,
+  CameraMode,
+  MusicPresetId,
+  MusicTrackState,
+  RouteStyleId,
+  TripSettings,
+} from '../types';
 import {
   ASPECT_RATIOS,
   PACE_OPTIONS,
@@ -8,8 +16,10 @@ import {
 
 interface CustomizePanelProps {
   settings: TripSettings;
+  music: MusicTrackState;
   totalDurationSec: number;
   onChange: (patch: Partial<TripSettings>) => void;
+  onChangeMusic: (music: MusicTrackState) => void;
 }
 
 function ToggleRow({
@@ -62,12 +72,28 @@ function formatDur(sec: number): string {
 
 export const CustomizePanel: React.FC<CustomizePanelProps> = ({
   settings,
+  music,
   totalDurationSec,
   onChange,
+  onChangeMusic,
 }) => {
+  const audioInputRef = useRef<HTMLInputElement>(null);
   const isCustomHex =
     settings.routeColor !== 'auto' &&
     !ROUTE_COLOR_SWATCHES.some((s) => s.color === settings.routeColor);
+
+  const handleAudioUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const buf = await file.arrayBuffer();
+    onChangeMusic({
+      preset: 'custom',
+      name: file.name.replace(/\.[^.]+$/, ''),
+      volume: music.volume || 0.75,
+      customArrayBuffer: buf,
+    });
+    e.target.value = '';
+  };
 
   return (
     <div className="flex flex-col gap-4 pb-8">
@@ -114,10 +140,11 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
         {/* Camera Mode */}
         <div className="border-t border-white/7 pt-3">
           <div className="text-sm font-semibold text-white mb-2">Cámara</div>
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-full bg-[#101216] border border-white/6">
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-full bg-[#101216] border border-white/6">
             {(
               [
                 { id: 'cinematic', label: 'Cinemática' },
+                { id: 'follow', label: 'Seguimiento' },
                 { id: 'top-down', label: 'Cenital' },
               ] as Array<{ id: CameraMode; label: string }>
             ).map((opt) => (
@@ -227,6 +254,33 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
             </div>
           </div>
 
+          {/* Route Line Style */}
+          <div className="mb-3 pt-2.5 border-t border-white/7">
+            <div className="text-sm font-semibold text-white mb-2">Estilo de línea</div>
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-full bg-[#101216] border border-white/6">
+              {(
+                [
+                  { id: 'solid', label: 'Sólida' },
+                  { id: 'glow', label: 'Brillo' },
+                  { id: 'dashed', label: 'Punteada' },
+                ] as Array<{ id: RouteStyleId; label: string }>
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onChange({ routeStyle: opt.id })}
+                  className={`py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+                    settings.routeStyle === opt.id
+                      ? 'bg-[#383D49] text-white'
+                      : 'text-[#8E95A2] hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="divide-y divide-white/7 border-t border-white/7">
             <ToggleRow
               label="Mostrar fronteras"
@@ -269,6 +323,33 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
               placeholder="Ej. Mi viaje 2026"
               className="w-full px-3 py-2 rounded-xl bg-[#101216] border border-white/10 text-sm text-white placeholder-[#6A7180] focus:outline-none focus:border-white/30"
             />
+          </div>
+
+          {/* Route Line Style */}
+          <div className="mb-3 pt-2.5 border-t border-white/7">
+            <div className="text-sm font-semibold text-white mb-2">Estilo de línea</div>
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-full bg-[#101216] border border-white/6">
+              {(
+                [
+                  { id: 'solid', label: 'Sólida' },
+                  { id: 'glow', label: 'Brillo' },
+                  { id: 'dashed', label: 'Punteada' },
+                ] as Array<{ id: RouteStyleId; label: string }>
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onChange({ routeStyle: opt.id })}
+                  className={`py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+                    settings.routeStyle === opt.id
+                      ? 'bg-[#383D49] text-white'
+                      : 'text-[#8E95A2] hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="divide-y divide-white/7 border-t border-white/7">
@@ -327,6 +408,100 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
               onChange={(v) => onChange({ watermark: v })}
             />
           </div>
+        </div>
+      </div>
+
+      {/* Background Music Group (synced preview + AAC muxed into exported MP4) */}
+      <div>
+        <h3 className="text-xs font-semibold text-[#8E95A2] px-1 mb-2">
+          Música de fondo (MP4 con audio)
+        </h3>
+        <div className="rounded-2xl bg-[#171A20] border border-white/7 px-4 py-3.5 space-y-3">
+          <input
+            ref={audioInputRef}
+            type="file"
+            accept="audio/*"
+            className="hidden"
+            onChange={handleAudioUpload}
+          />
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-full bg-[#101216] border border-white/6">
+            {(
+              [
+                { id: 'none', label: 'Ninguna', name: 'Sin música' },
+                { id: 'ambient-horizon', label: 'Horizonte', name: 'Horizonte (Ambient)' },
+                { id: 'travel-pulse', label: 'Impulso', name: 'Impulso (Viaje)' },
+              ] as Array<{ id: MusicPresetId; label: string; name: string }>
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() =>
+                  onChangeMusic({
+                    preset: opt.id,
+                    name: opt.name,
+                    volume: music.volume || 0.75,
+                    customArrayBuffer: null,
+                  })
+                }
+                className={`py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+                  music.preset === opt.id
+                    ? 'bg-[#383D49] text-white'
+                    : 'text-[#8E95A2] hover:text-white'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => audioInputRef.current?.click()}
+            className={`w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl border text-xs font-semibold transition cursor-pointer ${
+              music.preset === 'custom'
+                ? 'bg-white/12 border-white/25 text-white'
+                : 'bg-[#101216] border-white/8 text-[#C4CAD5] hover:border-white/20'
+            }`}
+          >
+            {music.preset === 'custom' ? (
+              <>
+                <Music className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="truncate">{music.name}</span>
+              </>
+            ) : (
+              <>
+                <Upload className="w-3.5 h-3.5 shrink-0" />
+                <span>Subir música propia (.mp3, .wav, .m4a)</span>
+              </>
+            )}
+          </button>
+
+          {music.preset !== 'none' && (
+            <div className="flex items-center gap-3 pt-1">
+              <span className="text-xs text-[#8E95A2] shrink-0">Volumen</span>
+              <input
+                type="range"
+                min={0.1}
+                max={1}
+                step={0.05}
+                value={music.volume}
+                onChange={(e) =>
+                  onChangeMusic({ ...music, volume: parseFloat(e.target.value) })
+                }
+                className="studio-range flex-1"
+                style={{
+                  background: `linear-gradient(to right, #ffffff ${Math.round(
+                    music.volume * 100
+                  )}%, rgba(255,255,255,0.16) ${Math.round(music.volume * 100)}%)`,
+                  height: '5px',
+                  borderRadius: '9999px',
+                }}
+              />
+              <span className="text-xs font-mono-num text-white/80 w-9 text-right">
+                {Math.round(music.volume * 100)}%
+              </span>
+            </div>
+          )}
         </div>
       </div>
     </div>

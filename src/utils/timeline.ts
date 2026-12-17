@@ -5,15 +5,19 @@ import {
   easeInOutCubic,
   easeInOutSine,
   easeOutCubic,
-  getLegAltitude,
   haversineKm,
   latLngToVector3,
   slerpUnit,
 } from './geo';
+import {
+  computePathDistanceKm,
+  evaluateLegPosition,
+  isGroundTransport,
+} from './routing';
 
 export interface TripTimeline {
   legs: LegMetrics[];
-  stopCameraDistances: number[]; // smooth continuous camera distance knot at each stop
+  stopCameraDistances: number[];
   introDuration: number;
   outroDuration: number;
   totalDuration: number;
@@ -32,8 +36,8 @@ export interface PlaybackFrameState {
   activeLegDistanceKm: number;
   activeStop: TripStop | null;
   destinationStop: TripStop | null;
-  visitedStopCount: number; // how many stops have been reached (1-indexed)
-  visitedCountryIds: string[]; // numeric IDs for highlighting
+  visitedStopCount: number; // 1-indexed count of reached stops
+  visitedCountryIds: string[];
   vehiclePosition: THREE.Vector3 | null;
   vehicleTangent: THREE.Vector3 | null;
   vehicleUp: THREE.Vector3 | null;
@@ -41,16 +45,12 @@ export interface PlaybackFrameState {
   cameraPosition: THREE.Vector3;
   cameraLookAt: THREE.Vector3;
   cameraUp: THREE.Vector3;
-  outroOpacity: number; // 0..1 for summary outro card
-  stopPhotoOpacity: number; // 0..1 when dwelling on a stop with photo
-  legProgresses: number[]; // per-leg drawn fraction 0..1
+  outroOpacity: number; // 0..1
+  stopPhotoOpacity: number; // 0..1
+  arrivalPulse: number; // 0..1 ripple expansion on stop arrival
+  legProgresses: number[];
 }
 
-/**
- * Computes comfortable, never-cramped mid-leg camera distance from Earth's center.
- * Floor is kept comfortably high (~192-210) so short hops stay spacious and scenic,
- * never diving aggressively into the surface.
- */
 function computeLegPeakCameraDistance(
   legDistanceKm: number,
   aspectRatio: TripSettings['aspectRatio']
@@ -61,10 +61,6 @@ function computeLegPeakCameraDistance(
   return base * portraitBoost;
 }
 
-/**
- * Computes the gentle arrival/stop camera distance for a given stop,
- * blending incoming and outgoing leg scales so zoom NEVER jerks between legs.
- */
 function computeStopCameraDistances(
   legs: LegMetrics[],
   stopCount: number,
@@ -72,7 +68,7 @@ function computeStopCameraDistances(
 ): number[] {
   const portraitBoost =
     aspectRatio === '9:16' ? 1.12 : aspectRatio === '4:5' ? 1.04 : 1.0;
-  const minStopDist = 184 * portraitBoost; // Always keeps comfortable regional perspective!
+  const minStopDist = 184 * portraitBoost;
   const maxStopDist = 232 * portraitBoost;
 
   const result: number[] = [];
@@ -114,15 +110,19 @@ export function buildTripTimeline(stops: TripStop[], settings: TripSettings): Tr
   for (let i = 1; i < stops.length; i++) {
     const fromStop = stops[i - 1];
     const toStop = stops[i];
-    const dist = haversineKm(fromStop.lat, fromStop.lng, toStop.lat, toStop.lng);
+    const useRoad =
+      isGroundTransport(toStop.transportFromPrev) &&
+      toStop.roadPath &&
+      toStop.roadPath.length >= 2;
+    const dist = useRoad
+      ? computePathDistanceKm(toStop.roadPath!)
+      : haversineKm(fromStop.lat, fromStop.lng, toStop.lat, toStop.lng);
     totalDistanceKm += dist;
 
-    // Smooth pacing proportional to distance
     const baseTravel = THREE.MathUtils.clamp(1.75 + (dist / 10000) * 1.75, 1.7, 3.5);
     const travelDur = baseTravel / pace;
-    // Brief, crisp dwell (longer only when a photo card is attached) so motion flows continuously
-    const hasPhoto = Boolean(toStop.photoUrl);
-    const dwellDur = (hasPhoto ? 1.45 : 0.45) / Math.pow(pace, 0.65);
+    const hasMemory = Boolean(toStop.photoUrl || toStop.note?.trim());
+    const dwellDur = (hasMemory ? 1.45 : 0.48) / Math.pow(pace, 0.65);
 
     const startTime = cursor;
     const endTime = startTime + travelDur;
@@ -136,6 +136,7 @@ export function buildTripTimeline(stops: TripStop[], settings: TripSettings): Tr
       startTime,
       endTime,
       dwellEndTime,
+      roadPath: useRoad ? toStop.roadPath : undefined,
     });
 
     cursor = dwellEndTime;
@@ -170,15 +171,12 @@ export function buildTripTimeline(stops: TripStop[], settings: TripSettings): Tr
   };
 }
 
-/**
- * Computes C1-continuous camera framing for a target unit vector on the globe.
- * Notice: strictly deterministic function of (targetUnit, distanceFromCenter, cameraMode)
- * with zero per-phase sudden offsets, guaranteeing buttery-smooth transitions across stops!
- */
 function computeCameraForTarget(
   targetUnit: THREE.Vector3,
   distanceFromCenter: number,
-  cameraMode: TripSettings['cameraMode']
+  cameraMode: TripSettings['cameraMode'],
+  followHeading?: THREE.Vector3,
+  followBlend = 0
 ): { position: THREE.Vector3; lookAt: THREE.Vector3; up: THREE.Vector3 } {
   const surfacePoint = targetUnit.clone().multiplyScalar(GLOBE_RADIUS);
   const north = new THREE.Vector3(0, 1, 0);
@@ -200,15 +198,40 @@ function computeCameraForTarget(
     };
   }
 
-  // Gentle cinematic horizon tilt that scales smoothly with altitude
   const altitude = Math.max(40, distanceFromCenter - GLOBE_RADIUS);
   const southTilt = THREE.MathUtils.clamp(0.15 + (altitude / 280) * 0.09, 0.14, 0.25);
-  const camDir = targetUnit
+  const cinematicDir = targetUnit
     .clone()
     .addScaledVector(localNorth, -southTilt)
     .normalize();
 
-  const position = camDir.multiplyScalar(distanceFromCenter);
+  // Follow / Chase Camera: smoothly trails behind vehicle heading along tangent plane
+  if (cameraMode === 'follow' && followHeading && followBlend > 0.001) {
+    // Project heading onto tangent plane at targetUnit
+    const tangentFwd = followHeading
+      .clone()
+      .addScaledVector(targetUnit, -followHeading.dot(targetUnit));
+    if (tangentFwd.lengthSq() > 1e-5) {
+      tangentFwd.normalize();
+      const chaseDir = targetUnit
+        .clone()
+        .addScaledVector(tangentFwd, -0.34)
+        .normalize();
+      const blendedDir = slerpUnit(cinematicDir, chaseDir, followBlend);
+      const chaseDist = THREE.MathUtils.lerp(distanceFromCenter, Math.max(158, distanceFromCenter * 0.86), followBlend);
+      const lookAhead = surfacePoint
+        .clone()
+        .addScaledVector(tangentFwd, 12 * followBlend)
+        .lerp(new THREE.Vector3(0, 0, 0), 0.26);
+      return {
+        position: blendedDir.multiplyScalar(chaseDist),
+        lookAt: lookAhead,
+        up: targetUnit.clone().lerp(north, 0.45).normalize(),
+      };
+    }
+  }
+
+  const position = cinematicDir.multiplyScalar(distanceFromCenter);
   const lookAt = surfacePoint.clone().lerp(new THREE.Vector3(0, 0, 0), 0.36);
 
   return {
@@ -218,10 +241,6 @@ function computeCameraForTarget(
   };
 }
 
-/**
- * Pure deterministic evaluator for ANY timestamp t in [0, totalDuration].
- * Camera position and zoom are strictly continuous across every intro/travel/dwell/outro boundary.
- */
 export function evaluateTripAtTime(
   stops: TripStop[],
   timeline: TripTimeline,
@@ -256,6 +275,7 @@ export function evaluateTripAtTime(
       cameraUp: cam.up,
       outroOpacity: 0,
       stopPhotoOpacity: 0,
+      arrivalPulse: 0,
       legProgresses: [],
     };
   }
@@ -288,13 +308,14 @@ export function evaluateTripAtTime(
       cameraUp: cam.up,
       outroOpacity: 0,
       stopPhotoOpacity: firstStop.photoUrl ? 1 : 0,
+      arrivalPulse: 0.4,
       legProgresses: [],
     };
   }
 
   const legProgresses = timeline.legs.map(() => 0);
 
-  // 1. INTRO PHASE — lands cleanly on (firstUnit, firstStopDist) at t = introDuration
+  // 1. INTRO PHASE
   if (time < timeline.introDuration) {
     const introT = easeOutCubic(time / timeline.introDuration);
 
@@ -331,6 +352,7 @@ export function evaluateTripAtTime(
       cameraUp: cam.up,
       outroOpacity: 0,
       stopPhotoOpacity: firstStop.photoUrl && introT > 0.6 ? (introT - 0.6) / 0.4 : 0,
+      arrivalPulse: introT > 0.7 ? (introT - 0.7) / 0.3 : 0,
       legProgresses,
     };
   }
@@ -347,46 +369,65 @@ export function evaluateTripAtTime(
         legProgresses[k] = 1;
       }
 
-      const u1 = latLngToVector3(leg.fromStop.lat, leg.fromStop.lng, 1);
       const u2 = latLngToVector3(leg.toStop.lat, leg.toStop.lng, 1);
-
       const startDist = timeline.stopCameraDistances[i] ?? 205;
       const endDist = timeline.stopCameraDistances[i + 1] ?? 205;
       const peakDist = computeLegPeakCameraDistance(leg.distanceKm, settings.aspectRatio);
-      // Gentle breathing arc lift in camera zoom (subtle, never jarring!)
       const extraLift = Math.max(0, peakDist - Math.max(startDist, endDist));
 
       if (time < leg.endTime) {
-        // Actively traveling along leg i
         const rawT = (time - leg.startTime) / Math.max(0.001, leg.endTime - leg.startTime);
         const easedT = easeInOutSine(rawT);
         legProgresses[i] = easedT;
 
-        const dir = slerpUnit(u1, u2, easedT);
-        const alt = getLegAltitude(leg.distanceKm, leg.transport, easedT);
-        const vehiclePos = dir.clone().multiplyScalar(GLOBE_RADIUS + alt);
+        const { position: vehiclePos, unitDir } = evaluateLegPosition(
+          leg.fromStop.lat,
+          leg.fromStop.lng,
+          leg.toStop.lat,
+          leg.toStop.lng,
+          leg.distanceKm,
+          leg.transport,
+          easedT,
+          leg.roadPath
+        );
 
-        // Smooth tangent along 3D arc
-        const dt = 0.008;
-        const tNext = Math.min(1, easedT + dt);
-        const tPrev = Math.max(0, easedT - dt);
-        const pPrev = slerpUnit(u1, u2, tPrev).multiplyScalar(
-          GLOBE_RADIUS + getLegAltitude(leg.distanceKm, leg.transport, tPrev)
-        );
-        const pNext = slerpUnit(u1, u2, tNext).multiplyScalar(
-          GLOBE_RADIUS + getLegAltitude(leg.distanceKm, leg.transport, tNext)
-        );
+        const dt = 0.012;
+        const pPrev = evaluateLegPosition(
+          leg.fromStop.lat,
+          leg.fromStop.lng,
+          leg.toStop.lat,
+          leg.toStop.lng,
+          leg.distanceKm,
+          leg.transport,
+          Math.max(0, easedT - dt),
+          leg.roadPath
+        ).position;
+        const pNext = evaluateLegPosition(
+          leg.fromStop.lat,
+          leg.fromStop.lng,
+          leg.toStop.lat,
+          leg.toStop.lng,
+          leg.distanceKm,
+          leg.transport,
+          Math.min(1, easedT + dt),
+          leg.roadPath
+        ).position;
         const tangent = pNext.sub(pPrev).normalize();
 
-        // Strictly continuous zoom curve: starts at startDist, breathes smoothly over peak, lands gently at endDist
         const baseZoom = THREE.MathUtils.lerp(startDist, endDist, easeInOutCubic(rawT));
         const breathe = Math.pow(Math.sin(Math.PI * rawT), 1.4) * extraLift;
         const camDist = baseZoom + breathe;
 
-        // Strictly continuous camera target from u1 (t=0) to u2 (t=1)
-        const cam = computeCameraForTarget(dir, camDist, settings.cameraMode);
+        // Smooth bell envelope so follow-cam smoothly blends in & out across leg endpoints
+        const followBlend = Math.sin(Math.PI * rawT);
+        const cam = computeCameraForTarget(
+          unitDir,
+          camDist,
+          settings.cameraMode,
+          tangent,
+          followBlend
+        );
 
-        // Highlight destination country smoothly right as we approach
         if (easedT > 0.9 && leg.toStop.countryNumericId) {
           visitedIds.add(leg.toStop.countryNumericId);
         }
@@ -406,29 +447,27 @@ export function evaluateTripAtTime(
           visitedCountryIds: Array.from(visitedIds),
           vehiclePosition: vehiclePos,
           vehicleTangent: tangent,
-          vehicleUp: dir.clone(),
+          vehicleUp: unitDir.clone(),
           vehicleTransport: leg.transport,
           cameraPosition: cam.position,
           cameraLookAt: cam.lookAt,
           cameraUp: cam.up,
           outroOpacity: 0,
           stopPhotoOpacity: 0,
+          arrivalPulse: easedT > 0.94 ? (easedT - 0.94) / 0.06 * 0.25 : 0,
           legProgresses,
         };
       } else {
-        // Dwelling smoothly at leg.toStop (anchored continuously at u2 and endDist — zero zoom slam!)
         legProgresses[i] = 1;
         if (leg.toStop.countryNumericId) visitedIds.add(leg.toStop.countryNumericId);
 
         const dwellT =
           (time - leg.endTime) / Math.max(0.001, leg.dwellEndTime - leg.endTime);
 
-        // Ultra-subtle breathing drift (~2 units) during dwell so the frame feels alive, returning exactly to endDist at dwellT=1
         const microBreath = Math.sin(Math.PI * dwellT) * 2.5;
         const camDist = endDist - microBreath;
         const cam = computeCameraForTarget(u2, camDist, settings.cameraMode);
 
-        // Photo card fades in and out cleanly during dwell
         let photoOpacity = 0;
         if (leg.toStop.photoUrl) {
           if (dwellT < 0.2) photoOpacity = dwellT / 0.2;
@@ -436,13 +475,26 @@ export function evaluateTripAtTime(
           else photoOpacity = 1;
         }
 
-        // Keep vehicle resting cleanly at arrival orientation
-        const pPrev = slerpUnit(u1, u2, 0.985).multiplyScalar(
-          GLOBE_RADIUS + getLegAltitude(leg.distanceKm, leg.transport, 0.985)
-        );
-        const pEnd = u2
-          .clone()
-          .multiplyScalar(GLOBE_RADIUS + getLegAltitude(leg.distanceKm, leg.transport, 1));
+        const pPrev = evaluateLegPosition(
+          leg.fromStop.lat,
+          leg.fromStop.lng,
+          leg.toStop.lat,
+          leg.toStop.lng,
+          leg.distanceKm,
+          leg.transport,
+          0.982,
+          leg.roadPath
+        ).position;
+        const pEnd = evaluateLegPosition(
+          leg.fromStop.lat,
+          leg.fromStop.lng,
+          leg.toStop.lat,
+          leg.toStop.lng,
+          leg.distanceKm,
+          leg.transport,
+          1,
+          leg.roadPath
+        ).position;
         const tangent = pEnd.clone().sub(pPrev).normalize();
 
         return {
@@ -467,6 +519,7 @@ export function evaluateTripAtTime(
           cameraUp: cam.up,
           outroOpacity: 0,
           stopPhotoOpacity: photoOpacity,
+          arrivalPulse: 0.25 + dwellT * 0.75,
           legProgresses,
         };
       }
@@ -477,7 +530,7 @@ export function evaluateTripAtTime(
     legProgresses[i] = 1;
   }
 
-  // 3. OUTRO PHASE — starts continuously at (lastUnit, lastStopDist) and pulls back smoothly
+  // 3. OUTRO PHASE
   const lastLeg = timeline.legs[timeline.legs.length - 1];
   const outroStart = lastLeg.dwellEndTime;
   const outroT = THREE.MathUtils.clamp(
@@ -529,6 +582,7 @@ export function evaluateTripAtTime(
     cameraUp: cam.up,
     outroOpacity,
     stopPhotoOpacity: 0,
+    arrivalPulse: 0,
     legProgresses,
   };
 }

@@ -1,5 +1,5 @@
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
-import type { ExportOptions, TripSettings, TripStop } from '../types';
+import type { ExportOptions, MusicTrackState, TripSettings, TripStop } from '../types';
 import { ASPECT_RATIOS } from '../data/themes';
 import {
   buildTripTimeline,
@@ -10,6 +10,13 @@ import { countryCodeToFlag } from '../data/cities';
 import { formatDistance } from '../utils/geo';
 import { GlobeEngine } from './GlobeEngine';
 import { loadSatelliteImage } from './worldTexture';
+import {
+  detectAacSupport,
+  encodeAudioBufferToAac,
+  EXPORT_CHANNELS,
+  EXPORT_SAMPLE_RATE,
+  prepareAudioBuffer,
+} from './audioEngine';
 
 export interface ExportProgress {
   progress: number; // 0..1
@@ -104,7 +111,8 @@ export async function exportTripVideo(
   settings: TripSettings,
   options: ExportOptions,
   onProgress: (info: ExportProgress) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  music?: MusicTrackState
 ): Promise<ExportResult> {
   if (settings.mapStyle === 'satellite') {
     await loadSatelliteImage();
@@ -158,7 +166,15 @@ export async function exportTripVideo(
         : null;
 
     if (h264Config) {
-      // PATH A: Deterministic WebCodecs H.264 -> MP4
+      // PATH A: Deterministic WebCodecs H.264 (+ optional AAC audio) -> MP4
+      const wantAudio = Boolean(music && music.preset !== 'none');
+      const aacConfig = wantAudio ? await detectAacSupport() : null;
+      const audioBuffer =
+        wantAudio && aacConfig && music
+          ? await prepareAudioBuffer(music, timeline.totalDuration)
+          : null;
+      const hasAudio = Boolean(audioBuffer && aacConfig);
+
       const target = new ArrayBufferTarget();
       const muxer = new Muxer({
         target,
@@ -167,8 +183,19 @@ export async function exportTripVideo(
           width,
           height,
         },
+        ...(hasAudio
+          ? {
+              audio: {
+                codec: 'aac',
+                numberOfChannels: EXPORT_CHANNELS,
+                sampleRate: EXPORT_SAMPLE_RATE,
+              },
+            }
+          : {}),
         fastStart: 'in-memory',
       });
+
+      const codecDisplay = hasAudio ? 'MP4 (H.264 + AAC)' : 'MP4 (H.264)';
 
       let encoderError: Error | null = null;
       const encoder = new VideoEncoder({
@@ -201,7 +228,6 @@ export async function exportTripVideo(
         encoder.encode(videoFrame, { keyFrame });
         videoFrame.close();
 
-        // Respect encoder backpressure so memory never spikes on 1080p60 exports
         if (encoder.encodeQueueSize > 8) {
           await new Promise<void>((resolve) => {
             const check = () => {
@@ -221,24 +247,30 @@ export async function exportTripVideo(
             currentFrame: i + 1,
             totalFrames,
             stage: 'rendering',
-            codecLabel: 'MP4 (H.264)',
+            codecLabel: codecDisplay,
           });
-          // Yield to keep UI progress bar fluid
           await new Promise((r) => setTimeout(r, 0));
         }
       }
 
       onProgress({
-        progress: 0.99,
+        progress: 0.98,
         currentFrame: totalFrames,
         totalFrames,
         stage: 'finalizing',
-        codecLabel: 'MP4 (H.264)',
+        codecLabel: codecDisplay,
       });
 
       await encoder.flush();
       encoder.close();
       if (encoderError) throw encoderError;
+
+      if (hasAudio && audioBuffer && aacConfig) {
+        await encodeAudioBufferToAac(audioBuffer, aacConfig, (chunk, meta) => {
+          muxer.addAudioChunk(chunk, meta);
+        });
+      }
+
       muxer.finalize();
 
       const blob = new Blob([target.buffer], { type: 'video/mp4' });

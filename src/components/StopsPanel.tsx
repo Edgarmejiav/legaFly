@@ -4,10 +4,14 @@ import {
   Car,
   Check,
   ChevronDown,
+  Download,
+  FileUp,
   GripVertical,
   ImagePlus,
+  MessageSquareText,
   Plane,
   Plus,
+  Route,
   Ship,
   Sparkles,
   TrainFront,
@@ -18,6 +22,7 @@ import type { DistanceUnit, TransportMode, TripStop } from '../types';
 import { countryCodeToFlag, TRIP_PRESETS } from '../data/cities';
 import { TRANSPORT_MODES } from '../data/themes';
 import { formatDistance, haversineKm } from '../utils/geo';
+import { computePathDistanceKm, isGroundTransport } from '../utils/routing';
 
 interface StopsPanelProps {
   stops: TripStop[];
@@ -29,6 +34,9 @@ interface StopsPanelProps {
   onReorderStops: (fromIndex: number, toIndex: number) => void;
   onLoadPreset: (presetId: string) => void;
   onClearAll: () => void;
+  onImportFile: (file: File) => void;
+  onExportProject: () => void;
+  importError?: string | null;
 }
 
 export function TransportIcon({
@@ -63,12 +71,17 @@ export const StopsPanel: React.FC<StopsPanelProps> = ({
   onReorderStops,
   onLoadPreset,
   onClearAll,
+  onImportFile,
+  onExportProject,
+  importError,
 }) => {
   const [openTransportForId, setOpenTransportForId] = useState<string | null>(null);
+  const [openNoteForId, setOpenNoteForId] = useState<string | null>(null);
   const [showPresets, setShowPresets] = useState(false);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
   const photoTargetIdRef = useRef<string | null>(null);
 
   const handlePhotoClick = (stopId: string) => {
@@ -100,6 +113,17 @@ export const StopsPanel: React.FC<StopsPanelProps> = ({
         className="hidden"
         onChange={handlePhotoFileChange}
       />
+      <input
+        ref={importInputRef}
+        type="file"
+        accept=".gpx,.kml,.json,.geojson"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) onImportFile(f);
+          e.target.value = '';
+        }}
+      />
 
       {/* Action Bar: + Añadir parada & Presets */}
       <div className="flex items-center gap-2">
@@ -128,7 +152,7 @@ export const StopsPanel: React.FC<StopsPanelProps> = ({
                 className="fixed inset-0 z-20"
                 onClick={() => setShowPresets(false)}
               />
-              <div className="absolute right-0 mt-2 w-52 rounded-2xl bg-[#1A1D24] border border-white/12 shadow-2xl p-1.5 z-30">
+              <div className="absolute right-0 mt-2 w-56 rounded-2xl bg-[#1A1D24] border border-white/12 shadow-2xl p-1.5 z-30">
                 {TRIP_PRESETS.map((preset) => (
                   <button
                     key={preset.id}
@@ -147,6 +171,32 @@ export const StopsPanel: React.FC<StopsPanelProps> = ({
                     </div>
                   </button>
                 ))}
+                <div className="border-t border-white/8 mt-1 pt-1 space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowPresets(false);
+                      importInputRef.current?.click();
+                    }}
+                    className="w-full flex items-center gap-2 text-left px-3 py-2 rounded-xl hover:bg-white/8 text-xs font-semibold text-white/90 transition cursor-pointer"
+                  >
+                    <FileUp className="w-3.5 h-3.5 text-[#9AA1AE]" />
+                    <span>Importar GPX / KML / JSON</span>
+                  </button>
+                  {stops.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onExportProject();
+                        setShowPresets(false);
+                      }}
+                      className="w-full flex items-center gap-2 text-left px-3 py-2 rounded-xl hover:bg-white/8 text-xs font-semibold text-white/90 transition cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#9AA1AE]" />
+                      <span>Guardar proyecto (.geojson)</span>
+                    </button>
+                  )}
+                </div>
                 {stops.length > 0 && (
                   <div className="border-t border-white/8 mt-1 pt-1">
                     <button
@@ -179,6 +229,12 @@ export const StopsPanel: React.FC<StopsPanelProps> = ({
         )}
       </div>
 
+      {importError && (
+        <div className="px-3 py-2 rounded-xl bg-red-500/15 border border-red-500/25 text-xs text-red-300">
+          {importError}
+        </div>
+      )}
+
       {/* Empty State */}
       {stops.length === 0 && (
         <div className="rounded-2xl bg-[#171A20] border border-dashed border-white/12 p-6 text-center">
@@ -193,10 +249,19 @@ export const StopsPanel: React.FC<StopsPanelProps> = ({
       <div className="flex flex-col">
         {stops.map((stop, idx) => {
           const nextStop = stops[idx + 1];
+          const hasRealRoad = Boolean(
+            nextStop &&
+              isGroundTransport(nextStop.transportFromPrev) &&
+              nextStop.roadPath &&
+              nextStop.roadPath.length >= 2
+          );
           const legDistKm = nextStop
-            ? haversineKm(stop.lat, stop.lng, nextStop.lat, nextStop.lng)
+            ? hasRealRoad
+              ? computePathDistanceKm(nextStop.roadPath!)
+              : haversineKm(stop.lat, stop.lng, nextStop.lat, nextStop.lng)
             : 0;
           const isDragOver = dragOverIndex === idx && dragIndex !== null && dragIndex !== idx;
+          const noteExpanded = openNoteForId === stop.id || Boolean(stop.note?.trim());
 
           return (
             <React.Fragment key={stop.id}>
@@ -257,6 +322,22 @@ export const StopsPanel: React.FC<StopsPanelProps> = ({
                   className="w-[68px] text-center text-[11px] font-medium px-2 py-1 rounded-full bg-[#242832] text-white/90 placeholder-[#6F7684] border border-transparent focus:border-white/25 focus:outline-none transition shrink-0"
                 />
 
+                {/* Optional Note Toggle */}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOpenNoteForId((cur) => (cur === stop.id ? null : stop.id))
+                  }
+                  title="Añadir nota de recuerdo"
+                  className={`w-7 h-7 rounded-lg flex items-center justify-center transition cursor-pointer shrink-0 ${
+                    stop.note?.trim()
+                      ? 'text-white bg-white/12'
+                      : 'text-[#7A818E] hover:text-white hover:bg-white/8'
+                  }`}
+                >
+                  <MessageSquareText className="w-3.5 h-3.5" />
+                </button>
+
                 {/* Optional Photo Attachment */}
                 {stop.photoUrl ? (
                   <div className="relative shrink-0">
@@ -304,6 +385,23 @@ export const StopsPanel: React.FC<StopsPanelProps> = ({
                 </div>
               </div>
 
+              {/* Inline Stop Note Field */}
+              {noteExpanded && (
+                <div className="mt-1 px-2">
+                  <input
+                    type="text"
+                    value={stop.note ?? ''}
+                    onChange={(e) => onUpdateStop(stop.id, { note: e.target.value })}
+                    onBlur={() => {
+                      if (!stop.note?.trim()) setOpenNoteForId(null);
+                    }}
+                    maxLength={80}
+                    placeholder="Nota breve para esta parada (aparece en el vídeo)..."
+                    className="w-full px-3 py-1.5 rounded-xl bg-[#14171D] border border-white/8 text-xs text-white/90 placeholder-[#6F7684] focus:outline-none focus:border-white/25"
+                  />
+                </div>
+              )}
+
               {/* Leg Connector Pill between stop[idx] and stop[idx+1] */}
               {nextStop && (
                 <div className="relative flex items-center gap-2 pl-5 pr-1 py-1.5">
@@ -331,6 +429,14 @@ export const StopsPanel: React.FC<StopsPanelProps> = ({
                           {formatDistance(legDistKm, distanceUnit)}
                         </span>
                       </span>
+                      {hasRealRoad && (
+                        <span
+                          title="Ruta real por carretera (OSRM)"
+                          className="inline-flex items-center text-emerald-400 shrink-0"
+                        >
+                          <Route className="w-3 h-3" />
+                        </span>
+                      )}
                       <ChevronDown className="w-3 h-3 text-[#7A818E] shrink-0" />
                     </button>
 

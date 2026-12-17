@@ -6,9 +6,10 @@ import {
   Film,
   Image as ImageIcon,
   Loader2,
+  Music,
   X,
 } from 'lucide-react';
-import type { ExportOptions, TripSettings, TripStop } from '../types';
+import type { ExportOptions, MusicTrackState, TripSettings, TripStop } from '../types';
 import { ASPECT_RATIOS } from '../data/themes';
 import type { TripTimeline } from '../utils/timeline';
 import {
@@ -27,6 +28,7 @@ interface ExportModalProps {
   settings: TripSettings;
   timeline: TripTimeline;
   currentTime: number;
+  music: MusicTrackState;
 }
 
 export const ExportModal: React.FC<ExportModalProps> = ({
@@ -36,6 +38,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   settings,
   timeline,
   currentTime,
+  music,
 }) => {
   const [options, setOptions] = useState<ExportOptions>({
     resolution: '1080p',
@@ -98,7 +101,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         settings,
         options,
         (info) => setProgress(info),
-        controller.signal
+        controller.signal,
+        music
       );
       setResult(exported);
       const url = URL.createObjectURL(exported.blob);
@@ -268,6 +272,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <p className="text-xs text-[#8E95A2] leading-relaxed">
                 El vídeo se renderiza fotograma a fotograma en tu navegador con el globo 3D y todos los textos. Privacidad total: nada se sube a servidores.
               </p>
+
+              {music.preset !== 'none' && (
+                <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-white/6 border border-white/10 text-xs text-white/85">
+                  <Music className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span className="truncate">
+                    Audio incluido en MP4 (AAC): <strong>{music.name}</strong>
+                  </span>
+                </div>
+              )}
             </div>
           )}
 

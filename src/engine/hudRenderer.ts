@@ -225,7 +225,45 @@ export function drawHudOverlay(
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       const cap = `${frame.activeStop.name}${frame.activeStop.dateLabel ? ` · ${frame.activeStop.dateLabel}` : ''}`;
-      ctx.fillText(cap, imgX + 4 * scale, cardY + cardH - 17 * scale, imgW - 8 * scale);
+      if (frame.activeStop.note?.trim()) {
+        ctx.fillText(cap, imgX + 4 * scale, cardY + cardH - 25 * scale, imgW - 8 * scale);
+        ctx.fillStyle = '#525866';
+        ctx.font = `500 ${Math.round(10.5 * scale)}px ${fontFamily}`;
+        ctx.fillText(frame.activeStop.note.trim(), imgX + 4 * scale, cardY + cardH - 11 * scale, imgW - 8 * scale);
+      } else {
+        ctx.fillText(cap, imgX + 4 * scale, cardY + cardH - 17 * scale, imgW - 8 * scale);
+      }
+      ctx.restore();
+    }
+  } else if (frame.phase === 'dwell' && frame.activeStop?.note?.trim()) {
+    // Sleek note caption toast when a stop has a note but no photo
+    const noteAlpha =
+      frame.legDwellProgress < 0.2
+        ? frame.legDwellProgress / 0.2
+        : frame.legDwellProgress > 0.82
+          ? (1 - frame.legDwellProgress) / 0.18
+          : 1;
+    if (noteAlpha > 0.02) {
+      ctx.save();
+      ctx.globalAlpha = noteAlpha;
+      const noteText = frame.activeStop.note.trim();
+      ctx.font = `600 ${Math.round(13.5 * scale)}px ${fontFamily}`;
+      const maxW = width - safePadX * 2 - 24 * scale;
+      const textW = Math.min(maxW, ctx.measureText(noteText).width);
+      const boxW = textW + 28 * scale;
+      const boxH = Math.round(34 * scale);
+      const boxX = (width - boxW) / 2;
+      const boxY = height - safePadY - Math.round(68 * scale);
+      drawRoundedRect(ctx, boxX, boxY, boxW, boxH, boxH / 2);
+      ctx.fillStyle = theme.hudPillBg;
+      ctx.fill();
+      ctx.strokeStyle = theme.isDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.08)';
+      ctx.lineWidth = Math.max(1, scale);
+      ctx.stroke();
+      ctx.fillStyle = theme.hudPillText;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(noteText, width / 2, boxY + boxH / 2, maxW);
       ctx.restore();
     }
   }

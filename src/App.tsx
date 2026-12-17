@@ -4,6 +4,7 @@ import type {
   AspectRatioId,
   CityEntry,
   MapStyleId,
+  MusicTrackState,
   TransportMode,
   TripSettings,
   TripStop,
@@ -12,6 +13,10 @@ import { ASPECT_RATIOS } from './data/themes';
 import { TRIP_PRESETS } from './data/cities';
 import { buildTripTimeline } from './utils/timeline';
 import { haversineKm } from './utils/geo';
+import { fetchRealRoadPath, isGroundTransport } from './utils/routing';
+import { buildProjectGeoJSON, importTripFromFile } from './utils/tripIO';
+import { triggerDownload } from './engine/videoExporter';
+import { prepareAudioBuffer } from './engine/audioEngine';
 import { GlobeStage } from './components/GlobeStage';
 import { StopsPanel } from './components/StopsPanel';
 import { CustomizePanel } from './components/CustomizePanel';
@@ -29,6 +34,7 @@ const DEFAULT_SETTINGS: TripSettings = {
   introSpin: true,
   outroSummary: true,
   cameraMode: 'cinematic',
+  routeStyle: 'solid',
   routeColor: 'auto',
   showBorders: true,
   showVisitedPins: true,
@@ -40,6 +46,13 @@ const DEFAULT_SETTINGS: TripSettings = {
   showFlags: true,
   distanceUnit: 'km',
   watermark: true,
+};
+
+const DEFAULT_MUSIC: MusicTrackState = {
+  preset: 'none',
+  name: 'Sin música',
+  volume: 0.75,
+  customArrayBuffer: null,
 };
 
 function loadInitialState(): { stops: TripStop[]; settings: TripSettings } {
@@ -79,6 +92,7 @@ export function App() {
   const initial = useMemo(() => loadInitialState(), []);
   const [stops, setStops] = useState<TripStop[]>(initial.stops);
   const [settings, setSettings] = useState<TripSettings>(initial.settings);
+  const [music, setMusic] = useState<MusicTrackState>(DEFAULT_MUSIC);
   const [activeTab, setActiveTab] = useState<'stops' | 'customize'>('stops');
 
   const [currentTime, setCurrentTime] = useState(0);
@@ -87,11 +101,92 @@ export function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [insertAtIndex, setInsertAtIndex] = useState<number | undefined>(undefined);
   const [exportOpen, setExportOpen] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
 
   const timeline = useMemo(
     () => buildTripTimeline(stops, settings),
     [stops, settings]
   );
+
+  // Automatically fetch real highway/road geometry via OSRM for ground legs (car, bus, train)
+  const groundLegsSig = useMemo(
+    () =>
+      stops
+        .slice(1)
+        .map((s, idx) => {
+          const prev = stops[idx];
+          return isGroundTransport(s.transportFromPrev) && !s.roadPath
+            ? `${s.id}:${prev.lat.toFixed(3)},${prev.lng.toFixed(3)}->${s.lat.toFixed(3)},${s.lng.toFixed(3)}`
+            : '';
+        })
+        .filter(Boolean)
+        .join('|'),
+    [stops]
+  );
+
+  useEffect(() => {
+    if (!groundLegsSig) return;
+    let cancelled = false;
+
+    const resolveGroundLegs = async () => {
+      const updates = new Map<string, Array<[number, number]>>();
+      for (let i = 1; i < stops.length; i++) {
+        const prev = stops[i - 1];
+        const cur = stops[i];
+        if (!isGroundTransport(cur.transportFromPrev) || cur.roadPath) continue;
+        const path = await fetchRealRoadPath(prev.lat, prev.lng, cur.lat, cur.lng);
+        if (cancelled) return;
+        if (path && path.length >= 2) {
+          updates.set(cur.id, path);
+        }
+      }
+      if (!cancelled && updates.size > 0) {
+        setStops((prev) =>
+          prev.map((s) => (updates.has(s.id) ? { ...s, roadPath: updates.get(s.id) } : s))
+        );
+      }
+    };
+
+    void resolveGroundLegs();
+    return () => {
+      cancelled = true;
+    };
+  }, [groundLegsSig]);
+
+  // Live preview audio playback synced with Play/Pause when background music is selected
+  useEffect(() => {
+    if (!isPlaying || music.preset === 'none') return;
+    let cancelled = false;
+    let ctx: AudioContext | null = null;
+    let src: AudioBufferSourceNode | null = null;
+
+    const startAudio = async () => {
+      try {
+        const buf = await prepareAudioBuffer(music, Math.max(4, timeline.totalDuration));
+        if (cancelled || !buf) return;
+        ctx = new AudioContext();
+        src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.loop = true;
+        src.connect(ctx.destination);
+        const offset = currentTime % buf.duration;
+        src.start(0, offset);
+      } catch {
+        // Autoplay may be blocked until user interaction; ignore cleanly
+      }
+    };
+
+    void startAudio();
+    return () => {
+      cancelled = true;
+      try {
+        src?.stop();
+        void ctx?.close();
+      } catch {
+        // ignore
+      }
+    };
+  }, [isPlaying, music, timeline.totalDuration]);
 
   // Clamp currentTime if timeline shrinks
   useEffect(() => {
@@ -187,21 +282,72 @@ export function App() {
   );
 
   const handleUpdateStop = useCallback((id: string, patch: Partial<TripStop>) => {
-    setStops((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+    setStops((prev) =>
+      prev.map((s) => {
+        if (s.id !== id) return s;
+        // Clear cached roadPath if transport switches away from ground mode
+        const nextTransport = patch.transportFromPrev ?? s.transportFromPrev;
+        const clearRoad =
+          patch.transportFromPrev !== undefined && !isGroundTransport(nextTransport);
+        return { ...s, ...patch, ...(clearRoad ? { roadPath: undefined } : {}) };
+      })
+    );
   }, []);
 
   const handleDeleteStop = useCallback((id: string) => {
-    setStops((prev) => prev.filter((s) => s.id !== id));
+    setStops((prev) => {
+      const idx = prev.findIndex((s) => s.id === id);
+      const next = prev.filter((s) => s.id !== id);
+      // Invalidate roadPath of the stop that now follows a different predecessor
+      if (idx >= 0 && next[idx]) {
+        next[idx] = { ...next[idx], roadPath: undefined };
+      }
+      return next;
+    });
   }, []);
 
   const handleReorderStops = useCallback((fromIndex: number, toIndex: number) => {
     setStops((prev) => {
-      const next = [...prev];
+      const next = prev.map((s) => ({ ...s, roadPath: undefined }));
       const [moved] = next.splice(fromIndex, 1);
       next.splice(toIndex, 0, moved);
       return next;
     });
   }, []);
+
+  const handleImportParsedStops = useCallback((parsed: TripStop[], replace: boolean) => {
+    setStops((prev) => (replace ? parsed : [...prev, ...parsed]));
+    if (replace) {
+      setCurrentTime(0);
+      setIsPlaying(true);
+    }
+  }, []);
+
+  const handleImportFile = useCallback(async (file: File) => {
+    setImportError(null);
+    try {
+      const res = await importTripFromFile(file);
+      setStops(res.stops);
+      if (res.settings) {
+        setSettings((prev) => ({ ...prev, ...res.settings }));
+      } else if (res.title) {
+        setSettings((prev) => ({ ...prev, title: res.title! }));
+      }
+      setCurrentTime(0);
+      setIsPlaying(true);
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'No se pudo importar el archivo.');
+    }
+  }, []);
+
+  const handleExportProject = useCallback(() => {
+    const blob = buildProjectGeoJSON(stops, settings);
+    const slug = (settings.title || 'legafly-viaje')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    triggerDownload(blob, `${slug || 'legafly-viaje'}.legafly.geojson`);
+  }, [stops, settings]);
 
   const handleLoadPreset = useCallback((presetId: string) => {
     const preset = TRIP_PRESETS.find((p) => p.id === presetId);
@@ -345,12 +491,17 @@ export function App() {
                 onReorderStops={handleReorderStops}
                 onLoadPreset={handleLoadPreset}
                 onClearAll={handleClearAll}
+                onImportFile={handleImportFile}
+                onExportProject={handleExportProject}
+                importError={importError}
               />
             ) : (
               <CustomizePanel
                 settings={settings}
+                music={music}
                 totalDurationSec={timeline.totalDuration}
                 onChange={handleUpdateSettings}
+                onChangeMusic={setMusic}
               />
             )}
           </div>
@@ -365,6 +516,7 @@ export function App() {
           setInsertAtIndex(undefined);
         }}
         onSelectPlace={handleSelectPlace}
+        onImportParsedStops={handleImportParsedStops}
         insertLabel={
           insertAtIndex !== undefined ? 'Insertar parada intermedia' : 'Añadir parada'
         }
@@ -378,6 +530,7 @@ export function App() {
         settings={settings}
         timeline={timeline}
         currentTime={currentTime}
+        music={music}
       />
     </div>
   );

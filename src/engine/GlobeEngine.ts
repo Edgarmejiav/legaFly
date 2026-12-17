@@ -1,7 +1,8 @@
 import * as THREE from 'three';
-import type { MapThemeConfig, TransportMode, TripSettings, TripStop } from '../types';
+import type { MapThemeConfig, RouteStyleId, TransportMode, TripSettings, TripStop } from '../types';
 import { MAP_THEMES } from '../data/themes';
-import { GLOBE_RADIUS, latLngToVector3, sampleLegPoints } from '../utils/geo';
+import { GLOBE_RADIUS, latLngToVector3 } from '../utils/geo';
+import { sampleLeg3DPoints } from '../utils/routing';
 import type { PlaybackFrameState, TripTimeline } from '../utils/timeline';
 import { GlobeTextureManager, loadSatelliteImage } from './worldTexture';
 import { createVehicleMesh } from './vehicles';
@@ -10,7 +11,10 @@ import { drawHudOverlay, type ProjectedLabelPoint } from './hudRenderer';
 interface RouteVisual {
   mesh: THREE.Mesh;
   material: THREE.MeshBasicMaterial;
+  glowMesh?: THREE.Mesh;
+  glowMaterial?: THREE.MeshBasicMaterial;
   totalIndices: number;
+  glowTotalIndices: number;
 }
 
 interface PinVisual {
@@ -19,6 +23,22 @@ interface PinVisual {
   outerMat: THREE.MeshBasicMaterial;
   stopIndex: number;
   basePos: THREE.Vector3;
+}
+
+function createDashedAlphaTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 8;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, 64, 8);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, 38, 8);
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(24, 1);
+  return tex;
 }
 
 export class GlobeEngine {
@@ -40,8 +60,11 @@ export class GlobeEngine {
 
   private routesGroup: THREE.Group;
   private routeVisuals: RouteVisual[] = [];
+  private dashedAlphaTex: THREE.CanvasTexture;
   private pinsGroup: THREE.Group;
   private pinVisuals: PinVisual[] = [];
+  private pulseRingMesh: THREE.Mesh;
+  private pulseRingMat: THREE.MeshBasicMaterial;
 
   private vehiclesGroup: THREE.Group;
   private vehiclePool = new Map<TransportMode, THREE.Group>();
@@ -49,9 +72,9 @@ export class GlobeEngine {
 
   private currentStopsKey = '';
   private currentRouteColor = '';
+  private currentRouteStyle: RouteStyleId = 'solid';
   private currentThemeId = '';
 
-  // Reusable math temporaries
   private tmpMat4 = new THREE.Matrix4();
   private tmpRight = new THREE.Vector3();
   private tmpUp = new THREE.Vector3();
@@ -78,7 +101,6 @@ export class GlobeEngine {
     this.camera = new THREE.PerspectiveCamera(40, 9 / 16, 1, 2000);
     this.camera.position.set(0, 0, 280);
 
-    // Balanced studio lighting so Earth looks rich and vehicles have crisp 3D form
     const ambient = new THREE.AmbientLight('#FFFFFF', 1.65);
     this.scene.add(ambient);
 
@@ -101,9 +123,9 @@ export class GlobeEngine {
     this.globeMesh = new THREE.Mesh(globeGeo, this.globeMaterial);
     this.scene.add(this.globeMesh);
 
-    // Load local bump texture & satellite texture eagerly in background
+    const baseUrl = import.meta.env.BASE_URL || '/';
     const texLoader = new THREE.TextureLoader();
-    texLoader.load('/textures/earth-bump.png', (tex) => {
+    texLoader.load(`${baseUrl}textures/earth-bump.png`, (tex) => {
       this.bumpTexture = tex;
       if (this.currentThemeId === 'satellite') {
         this.globeMaterial.bumpMap = tex;
@@ -113,7 +135,7 @@ export class GlobeEngine {
     });
     void loadSatelliteImage();
 
-    // Fresnel atmosphere rim shader
+    // Fresnel atmosphere halo
     this.atmosphereUniforms = {
       uColor: { value: new THREE.Color('#4A9BFF') },
       uOpacity: { value: 0.28 },
@@ -168,7 +190,21 @@ export class GlobeEngine {
     this.starField = new THREE.Points(starGeo, starMat);
     this.scene.add(this.starField);
 
-    // Groups for routes, pins, and vehicles
+    // Arrival pulse ripple ring (inspired by TripTrail arrival feedback)
+    const ringGeo = new THREE.RingGeometry(0.9, 1.35, 36);
+    this.pulseRingMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#FFFFFF'),
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    this.pulseRingMesh = new THREE.Mesh(ringGeo, this.pulseRingMat);
+    this.pulseRingMesh.visible = false;
+    this.scene.add(this.pulseRingMesh);
+
+    this.dashedAlphaTex = createDashedAlphaTexture();
+
     this.routesGroup = new THREE.Group();
     this.pinsGroup = new THREE.Group();
     this.vehiclesGroup = new THREE.Group();
@@ -192,21 +228,29 @@ export class GlobeEngine {
 
   private rebuildStopsAndRoutes(stops: TripStop[], settings: TripSettings, theme: MapThemeConfig) {
     const routeColorHex = this.resolveRouteColor(settings, theme);
+    const routeStyle = settings.routeStyle || 'solid';
     const stopsKey = stops
-      .map((s) => `${s.id}:${s.lat.toFixed(4)},${s.lng.toFixed(4)}:${s.transportFromPrev}`)
-      .join('|');
+      .map(
+        (s) =>
+          `${s.id}:${s.lat.toFixed(4)},${s.lng.toFixed(4)}:${s.transportFromPrev}:${
+            s.roadPath ? s.roadPath.length : 0
+          }`
+      )
+      .join('|') + `::${routeStyle}`;
 
-    // Only rebuild geometries if stops or transport modes changed
     if (stopsKey !== this.currentStopsKey) {
-      // Dispose old routes
       for (const rv of this.routeVisuals) {
         rv.mesh.geometry.dispose();
         rv.material.dispose();
         this.routesGroup.remove(rv.mesh);
+        if (rv.glowMesh && rv.glowMaterial) {
+          rv.glowMesh.geometry.dispose();
+          rv.glowMaterial.dispose();
+          this.routesGroup.remove(rv.glowMesh);
+        }
       }
       this.routeVisuals = [];
 
-      // Dispose old pins
       for (const pv of this.pinVisuals) {
         pv.group.traverse((obj) => {
           if (obj instanceof THREE.Mesh) obj.geometry.dispose();
@@ -217,14 +261,21 @@ export class GlobeEngine {
       }
       this.pinVisuals = [];
 
-      // Build 3D volumetric tubes for each leg
-      const tubularSegments = 80;
       const radialSegments = 8;
       for (let i = 1; i < stops.length; i++) {
         const from = stops[i - 1];
         const to = stops[i];
-        const pts = sampleLegPoints(from.lat, from.lng, to.lat, to.lng, to.transportFromPrev, 72);
+        const pts = sampleLeg3DPoints(
+          from.lat,
+          from.lng,
+          to.lat,
+          to.lng,
+          to.transportFromPrev,
+          to.roadPath,
+          76
+        );
         const curve = new THREE.CatmullRomCurve3(pts);
+        const tubularSegments = Math.max(80, Math.min(140, pts.length));
         const isAir =
           to.transportFromPrev === 'plane-jet' || to.transportFromPrev === 'plane-jumbo';
         const radius = isAir ? 0.2 : 0.165;
@@ -236,20 +287,54 @@ export class GlobeEngine {
           color: new THREE.Color(routeColorHex),
           transparent: true,
           opacity: 1,
+          alphaMap: routeStyle === 'dashed' ? this.dashedAlphaTex : null,
         });
         const mesh = new THREE.Mesh(tubeGeo, mat);
         this.routesGroup.add(mesh);
-        this.routeVisuals.push({ mesh, material: mat, totalIndices });
+
+        let glowMesh: THREE.Mesh | undefined;
+        let glowMaterial: THREE.MeshBasicMaterial | undefined;
+        let glowTotalIndices = 0;
+
+        if (routeStyle === 'glow') {
+          const glowGeo = new THREE.TubeGeometry(
+            curve,
+            tubularSegments,
+            radius * 2.55,
+            radialSegments,
+            false
+          );
+          glowTotalIndices = glowGeo.index
+            ? glowGeo.index.count
+            : glowGeo.attributes.position.count;
+          glowGeo.setDrawRange(0, 0);
+          glowMaterial = new THREE.MeshBasicMaterial({
+            color: new THREE.Color(routeColorHex),
+            transparent: true,
+            opacity: 0.26,
+            depthWrite: false,
+            blending: theme.isDark ? THREE.AdditiveBlending : THREE.NormalBlending,
+          });
+          glowMesh = new THREE.Mesh(glowGeo, glowMaterial);
+          this.routesGroup.add(glowMesh);
+        }
+
+        this.routeVisuals.push({
+          mesh,
+          material: mat,
+          glowMesh,
+          glowMaterial,
+          totalIndices,
+          glowTotalIndices,
+        });
       }
 
-      // Build stop pins (crisp FlyCut circle markers with stroke)
       for (let i = 0; i < stops.length; i++) {
         const stop = stops[i];
         const group = new THREE.Group();
         const pos = latLngToVector3(stop.lat, stop.lng, GLOBE_RADIUS + 0.55);
         group.position.copy(pos);
 
-        // Align local +Z along surface normal
         const normal = pos.clone().normalize();
         const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal);
         group.quaternion.copy(quat);
@@ -287,20 +372,27 @@ export class GlobeEngine {
 
       this.currentStopsKey = stopsKey;
       this.currentRouteColor = routeColorHex;
+      this.currentRouteStyle = routeStyle;
     }
 
-    // Update route & pin colors if theme/color changed
-    if (routeColorHex !== this.currentRouteColor || theme.id !== this.currentThemeId) {
+    if (
+      routeColorHex !== this.currentRouteColor ||
+      theme.id !== this.currentThemeId ||
+      routeStyle !== this.currentRouteStyle
+    ) {
       const col = new THREE.Color(routeColorHex);
       const strokeCol = new THREE.Color(theme.pinStroke);
       for (const rv of this.routeVisuals) {
         rv.material.color.copy(col);
+        if (rv.glowMaterial) rv.glowMaterial.color.copy(col);
       }
       for (const pv of this.pinVisuals) {
         pv.innerMat.color.copy(col);
         pv.outerMat.color.copy(strokeCol);
       }
+      this.pulseRingMat.color.copy(col);
       this.currentRouteColor = routeColorHex;
+      this.currentRouteStyle = routeStyle;
     }
   }
 
@@ -342,7 +434,6 @@ export class GlobeEngine {
     width: number,
     height: number
   ): ProjectedLabelPoint {
-    // Verify point is on the camera-facing hemisphere of the globe
     const camDir = this.camera.position.clone().normalize();
     const ptDir = worldPos.clone().normalize();
     if (camDir.dot(ptDir) < 0.08) {
@@ -352,14 +443,11 @@ export class GlobeEngine {
     this.tmpProj.copy(worldPos).project(this.camera);
     const x = (this.tmpProj.x * 0.5 + 0.5) * width;
     const y = (-this.tmpProj.y * 0.5 + 0.5) * height;
-    const visible = this.tmpProj.z < 1 && x >= -100 && x <= width + 100 && y >= -100 && y <= height + 100;
+    const visible =
+      this.tmpProj.z < 1 && x >= -100 && x <= width + 100 && y >= -100 && y <= height + 100;
     return { x, y, visible };
   }
 
-  /**
-   * Updates all 3D scene elements to match the exact deterministic frame state and renders WebGL.
-   * Optionally renders the matching 2D HUD overlay onto `hudCanvas`.
-   */
   public renderFrame(
     stops: TripStop[],
     timeline: TripTimeline,
@@ -369,7 +457,6 @@ export class GlobeEngine {
   ) {
     const theme = MAP_THEMES[settings.mapStyle];
 
-    // 1. Update scene backdrop, atmosphere, starfield & globe texture
     if (theme.id !== this.currentThemeId) {
       if (theme.isDark) {
         this.scene.background = new THREE.Color(theme.useSatellite ? '#040B16' : '#080A0F');
@@ -401,11 +488,9 @@ export class GlobeEngine {
       frame.visitedCountryIds
     );
 
-    // 2. Ensure routes, pins, and vehicles match current stops & theme
     this.rebuildStopsAndRoutes(stops, settings, theme);
     this.ensureVehiclePool(theme);
 
-    // 3. Camera transform
     this.camera.position.copy(frame.cameraPosition);
     this.camera.up.copy(frame.cameraUp);
     this.camera.lookAt(frame.cameraLookAt);
@@ -414,26 +499,37 @@ export class GlobeEngine {
     const camDist = this.camera.position.length();
     const zoomScale = THREE.MathUtils.clamp((camDist - GLOBE_RADIUS) / 135, 0.58, 1.85);
 
-    // 4. Update progressive route tubes
+    // Subtle animated dash offset when routeStyle === 'dashed'
+    if (settings.routeStyle === 'dashed') {
+      this.dashedAlphaTex.offset.x = -frame.time * 1.4;
+    }
+
     for (let i = 0; i < this.routeVisuals.length; i++) {
       const rv = this.routeVisuals[i];
       const legProg = frame.legProgresses[i] ?? 0;
       if (legProg <= 0.001) {
         rv.mesh.visible = false;
+        if (rv.glowMesh) rv.glowMesh.visible = false;
       } else {
         rv.mesh.visible = true;
-        // Align drawRange to full triangle rings (radialSegments * 6 indices per segment)
         const count = Math.min(rv.totalIndices, Math.floor(rv.totalIndices * legProg));
         const aligned = count - (count % 3);
         rv.mesh.geometry.setDrawRange(0, aligned);
 
-        const isFinished = i < frame.activeLegIndex || (frame.phase === 'outro' && false);
-        rv.material.opacity =
+        const isFinished = i < frame.activeLegIndex;
+        const alpha =
           settings.fadeFinishedRoutes && isFinished && frame.phase !== 'outro' ? 0.36 : 0.96;
+        rv.material.opacity = alpha;
+
+        if (rv.glowMesh && rv.glowMaterial) {
+          rv.glowMesh.visible = true;
+          const gCount = Math.min(rv.glowTotalIndices, Math.floor(rv.glowTotalIndices * legProg));
+          rv.glowMesh.geometry.setDrawRange(0, gCount - (gCount % 3));
+          rv.glowMaterial.opacity = alpha * 0.28;
+        }
       }
     }
 
-    // 5. Update visited pins visibility & distance-compensated scale
     for (let i = 0; i < this.pinVisuals.length; i++) {
       const pv = this.pinVisuals[i];
       const isVisited = i < frame.visitedStopCount;
@@ -445,7 +541,21 @@ export class GlobeEngine {
       }
     }
 
-    // 6. Position & orient the active 3D vehicle
+    // Arrival pulse ripple ring around the active stop
+    if (settings.showVisitedPins && frame.arrivalPulse > 0.01 && frame.activeStop) {
+      const pos = latLngToVector3(frame.activeStop.lat, frame.activeStop.lng, GLOBE_RADIUS + 0.65);
+      const normal = pos.clone().normalize();
+      this.pulseRingMesh.visible = true;
+      this.pulseRingMesh.position.copy(pos);
+      this.pulseRingMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal);
+      const expand = (1.0 + frame.arrivalPulse * 3.6) * zoomScale;
+      this.pulseRingMesh.scale.setScalar(expand);
+      this.pulseRingMat.color.set(this.resolveRouteColor(settings, theme));
+      this.pulseRingMat.opacity = Math.max(0, (1 - frame.arrivalPulse) * 0.75);
+    } else {
+      this.pulseRingMesh.visible = false;
+    }
+
     for (const [mode, mesh] of this.vehiclePool.entries()) {
       if (
         frame.vehiclePosition &&
@@ -456,7 +566,6 @@ export class GlobeEngine {
         mesh.visible = true;
         mesh.position.copy(frame.vehiclePosition);
 
-        // Build orthonormal basis: +Z = forward tangent, +Y = radial up, +X = right
         this.tmpFwd.copy(frame.vehicleTangent).normalize();
         this.tmpUp.copy(frame.vehicleUp).normalize();
         this.tmpRight.crossVectors(this.tmpUp, this.tmpFwd);
@@ -465,7 +574,6 @@ export class GlobeEngine {
         } else {
           this.tmpRight.normalize();
         }
-        // Re-orthogonalize up so plane pitches accurately with climb/descent along arc
         this.tmpUp.crossVectors(this.tmpFwd, this.tmpRight).normalize();
 
         this.tmpMat4.makeBasis(this.tmpRight, this.tmpUp, this.tmpFwd);
@@ -478,10 +586,8 @@ export class GlobeEngine {
       }
     }
 
-    // 7. Render WebGL frame
     this.renderer.render(this.scene, this.camera);
 
-    // 8. Optionally render matching 2D HUD overlay
     if (hudCanvas) {
       const ctx = hudCanvas.getContext('2d');
       if (ctx) {
@@ -512,6 +618,7 @@ export class GlobeEngine {
   }
 
   public dispose() {
+    this.dashedAlphaTex.dispose();
     this.textureManager.dispose();
     this.renderer.dispose();
   }
