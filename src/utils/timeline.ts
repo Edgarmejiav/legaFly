@@ -45,7 +45,10 @@ export interface PlaybackFrameState {
   cameraPosition: THREE.Vector3;
   cameraLookAt: THREE.Vector3;
   cameraUp: THREE.Vector3;
-  outroOpacity: number; // 0..1
+  introOpacity: number; // 0..1 for hero intro title card
+  introProgress: number; // 0..1 normalized intro phase progress
+  outroOpacity: number; // 0..1 for summary outro card
+  outroProgress: number; // 0..1 normalized outro phase progress
   stopPhotoOpacity: number; // 0..1
   arrivalPulse: number; // 0..1 ripple expansion on stop arrival
   legProgresses: number[];
@@ -98,10 +101,15 @@ function computeStopCameraDistances(
 
 export function buildTripTimeline(stops: TripStop[], settings: TripSettings): TripTimeline {
   const pace = Math.max(0.4, settings.pace || 1);
-  const introDuration = settings.introSpin
-    ? 2.1 / Math.pow(pace, 0.5)
-    : 0.65 / Math.pow(pace, 0.5);
-  const outroDuration = settings.outroSummary ? 3.0 : 1.0;
+  // Keep intro & outro durations comfortable in real seconds regardless of fast travel pace
+  const introDuration = settings.introCard
+    ? Math.max(1.8, settings.introDuration ?? 4.0)
+    : settings.introSpin
+      ? 2.2 / Math.pow(pace, 0.4)
+      : 0.7;
+  const outroDuration = settings.outroSummary
+    ? Math.max(2.0, settings.outroDuration ?? 5.0)
+    : 1.2;
 
   const legs: LegMetrics[] = [];
   let cursor = introDuration;
@@ -273,7 +281,10 @@ export function evaluateTripAtTime(
       cameraPosition: cam.position,
       cameraLookAt: cam.lookAt,
       cameraUp: cam.up,
+      introOpacity: 0,
+      introProgress: 0,
       outroOpacity: 0,
+      outroProgress: 0,
       stopPhotoOpacity: 0,
       arrivalPulse: 0,
       legProgresses: [],
@@ -306,7 +317,10 @@ export function evaluateTripAtTime(
       cameraPosition: cam.position,
       cameraLookAt: cam.lookAt,
       cameraUp: cam.up,
+      introOpacity: 0,
+      introProgress: 0,
       outroOpacity: 0,
+      outroProgress: 0,
       stopPhotoOpacity: firstStop.photoUrl ? 1 : 0,
       arrivalPulse: 0.4,
       legProgresses: [],
@@ -315,18 +329,33 @@ export function evaluateTripAtTime(
 
   const legProgresses = timeline.legs.map(() => 0);
 
-  // 1. INTRO PHASE
+  // 1. INTRO PHASE — long, unhurried cinematic title reveal while globe rotates into start city
   if (time < timeline.introDuration) {
-    const introT = easeOutCubic(time / timeline.introDuration);
+    const rawIntro = time / Math.max(0.001, timeline.introDuration);
+    const introT = easeInOutCubic(rawIntro);
 
     let camTargetUnit = firstUnit.clone();
-    let camDist = THREE.MathUtils.lerp(285, firstStopDist, introT);
+    let camDist = THREE.MathUtils.lerp(295, firstStopDist, easeOutCubic(rawIntro));
 
     if (settings.introSpin) {
-      const startLng = firstStop.lng - 75 * (1 - introT);
+      const startLng = firstStop.lng - 85 * (1 - introT);
       const startLat = THREE.MathUtils.lerp(18, firstStop.lat, introT);
       camTargetUnit = latLngToVector3(startLat, startLng, 1);
-      camDist = THREE.MathUtils.lerp(315, firstStopDist, introT);
+      camDist = THREE.MathUtils.lerp(325, firstStopDist, introT);
+    }
+
+    // Generous hold envelope: fades in (0..0.16), holds solid (0.16..0.78), fades smoothly out (0.78..0.96)
+    let introOpacity = 0;
+    if (settings.introCard) {
+      if (rawIntro < 0.16) {
+        introOpacity = easeOutCubic(rawIntro / 0.16);
+      } else if (rawIntro < 0.78) {
+        introOpacity = 1;
+      } else if (rawIntro < 0.96) {
+        introOpacity = 1 - easeInOutCubic((rawIntro - 0.78) / 0.18);
+      } else {
+        introOpacity = 0;
+      }
     }
 
     const cam = computeCameraForTarget(camTargetUnit, camDist, settings.cameraMode);
@@ -350,9 +379,12 @@ export function evaluateTripAtTime(
       cameraPosition: cam.position,
       cameraLookAt: cam.lookAt,
       cameraUp: cam.up,
+      introOpacity,
+      introProgress: rawIntro,
       outroOpacity: 0,
-      stopPhotoOpacity: firstStop.photoUrl && introT > 0.6 ? (introT - 0.6) / 0.4 : 0,
-      arrivalPulse: introT > 0.7 ? (introT - 0.7) / 0.3 : 0,
+      outroProgress: 0,
+      stopPhotoOpacity: 0,
+      arrivalPulse: rawIntro > 0.76 ? (rawIntro - 0.76) / 0.24 : 0,
       legProgresses,
     };
   }
@@ -452,7 +484,10 @@ export function evaluateTripAtTime(
           cameraPosition: cam.position,
           cameraLookAt: cam.lookAt,
           cameraUp: cam.up,
+          introOpacity: 0,
+          introProgress: 1,
           outroOpacity: 0,
+          outroProgress: 0,
           stopPhotoOpacity: 0,
           arrivalPulse: easedT > 0.94 ? (easedT - 0.94) / 0.06 * 0.25 : 0,
           legProgresses,
@@ -517,7 +552,10 @@ export function evaluateTripAtTime(
           cameraPosition: cam.position,
           cameraLookAt: cam.lookAt,
           cameraUp: cam.up,
+          introOpacity: 0,
+          introProgress: 1,
           outroOpacity: 0,
+          outroProgress: 0,
           stopPhotoOpacity: photoOpacity,
           arrivalPulse: 0.25 + dwellT * 0.75,
           legProgresses,
@@ -530,7 +568,7 @@ export function evaluateTripAtTime(
     legProgresses[i] = 1;
   }
 
-  // 3. OUTRO PHASE
+  // 3. OUTRO PHASE — smooth pullback + gentle slow orbital drift while summary holds clearly
   const lastLeg = timeline.legs[timeline.legs.length - 1];
   const outroStart = lastLeg.dwellEndTime;
   const outroT = THREE.MathUtils.clamp(
@@ -538,7 +576,8 @@ export function evaluateTripAtTime(
     0,
     1
   );
-  const easedOutro = easeInOutCubic(outroT);
+  // Pull back cleanly over the first 48% of outro, then gently orbit so the globe stays alive
+  const pullbackT = easeInOutCubic(Math.min(1, outroT / 0.48));
 
   const lastUnit = latLngToVector3(lastLeg.toStop.lat, lastLeg.toStop.lng, 1);
   const lastStopDist =
@@ -551,13 +590,20 @@ export function evaluateTripAtTime(
   if (centroid.lengthSq() < 1e-4) centroid.copy(lastUnit);
   else centroid.normalize();
 
-  const overviewDir = slerpUnit(lastUnit, centroid, easedOutro);
-  const endZoom = settings.aspectRatio === '9:16' ? 320 : 280;
-  const camDist = THREE.MathUtils.lerp(lastStopDist, endZoom, easedOutro);
+  const overviewDir = slerpUnit(lastUnit, centroid, pullbackT);
+  // Subtle slow East-West orbital drift after pullback so the outro feels alive and cinematic
+  const driftAngle = Math.max(0, outroT - 0.35) * 0.14;
+  if (driftAngle > 0) {
+    overviewDir.applyAxisAngle(new THREE.Vector3(0, 1, 0), driftAngle).normalize();
+  }
+
+  const endZoom = settings.aspectRatio === '9:16' ? 322 : 282;
+  const camDist = THREE.MathUtils.lerp(lastStopDist, endZoom, pullbackT);
   const cam = computeCameraForTarget(overviewDir, camDist, settings.cameraMode);
 
+  // Fade in cleanly early (0.08..0.24) and hold 100% solid through the end of the video!
   const outroOpacity = settings.outroSummary
-    ? THREE.MathUtils.clamp((outroT - 0.18) / 0.32, 0, 1)
+    ? easeOutCubic(THREE.MathUtils.clamp((outroT - 0.08) / 0.18, 0, 1))
     : 0;
 
   return {
@@ -580,7 +626,10 @@ export function evaluateTripAtTime(
     cameraPosition: cam.position,
     cameraLookAt: cam.lookAt,
     cameraUp: cam.up,
+    introOpacity: 0,
+    introProgress: 1,
     outroOpacity,
+    outroProgress: outroT,
     stopPhotoOpacity: 0,
     arrivalPulse: 0,
     legProgresses,

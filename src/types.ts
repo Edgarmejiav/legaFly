@@ -63,11 +63,16 @@ export interface TripStop {
 export interface TripSettings {
   title: string;
   showTitle: boolean;
+  introCard: boolean;
+  introDuration: number; // seconds for opening title hold (e.g. 2.5 | 4 | 5.5 | 7)
+  introSubtitle: string;
   mapStyle: MapStyleId;
   aspectRatio: AspectRatioId;
   pace: number; // 0.6 | 0.8 | 1 | 1.25 | 1.5 | 2 | 3
   introSpin: boolean;
   outroSummary: boolean;
+  outroDuration: number; // seconds for closing summary hold (e.g. 3 | 5 | 7 | 9)
+  outroSubtitle: string;
   cameraMode: CameraMode;
   routeStyle: RouteStyleId;
   routeColor: RouteColorMode;

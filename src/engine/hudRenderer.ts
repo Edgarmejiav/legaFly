@@ -78,9 +78,9 @@ export function drawHudOverlay(
   ctx.fillStyle = botGrad;
   ctx.fillRect(0, height * 0.84, width, height * 0.16);
 
-  // 1. TOP TITLE ("2026 Travel Recap")
+  // 1. TOP TITLE ("2026 Travel Recap") — crossfades smoothly with hero intro & outro cards
   if (settings.showTitle && settings.title.trim()) {
-    const titleAlpha = 1 - frame.outroOpacity * 0.9;
+    const titleAlpha = (1 - frame.outroOpacity) * (1 - frame.introOpacity);
     if (titleAlpha > 0.02) {
       ctx.save();
       ctx.globalAlpha = titleAlpha;
@@ -96,8 +96,106 @@ export function drawHudOverlay(
     }
   }
 
+  // 1B. CINEMATIC HERO INTRO TITLE CARD (opening hold over spinning 3D globe)
+  if (frame.introOpacity > 0.01 && settings.introCard) {
+    ctx.save();
+    ctx.globalAlpha = frame.introOpacity;
+
+    // Subtle radial cinematic dim behind opening title for crisp legibility
+    const scrim = ctx.createRadialGradient(
+      width / 2,
+      height * 0.48,
+      10,
+      width / 2,
+      height * 0.48,
+      Math.max(width, height) * 0.52
+    );
+    scrim.addColorStop(0, theme.isDark ? 'rgba(6, 9, 16, 0.62)' : 'rgba(255, 255, 255, 0.58)');
+    scrim.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = scrim;
+    ctx.fillRect(0, 0, width, height);
+
+    const slideY = (1 - frame.introOpacity) * 14 * scale;
+    const centerY = height * 0.47 + slideY;
+    const fg = theme.isDark ? '#FFFFFF' : '#111827';
+    const subFg = theme.isDark ? 'rgba(226, 232, 240, 0.88)' : 'rgba(31, 41, 55, 0.85)';
+
+    // Visited flags strip above hero title
+    if (settings.showFlags && timeline.uniqueCountries.length > 0) {
+      const flagsRow = timeline.uniqueCountries
+        .slice(0, 9)
+        .map((c) => countryCodeToFlag(c.code))
+        .join('  ');
+      ctx.font = `600 ${Math.round(22 * scale)}px ${fontFamily}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(flagsRow, width / 2, centerY - 58 * scale, width - safePadX * 2);
+    }
+
+    // Main hero title
+    const heroTitle = settings.title.trim() || 'Mi Viaje 3D';
+    ctx.fillStyle = fg;
+    ctx.font = `800 ${Math.round(36 * scale)}px ${fontFamily}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = theme.isDark ? 'rgba(0, 0, 0, 0.65)' : 'rgba(255, 255, 255, 0.85)';
+    ctx.shadowBlur = 18 * scale;
+    ctx.shadowOffsetY = 3 * scale;
+    ctx.fillText(heroTitle, width / 2, centerY - 6 * scale, width - safePadX * 2);
+
+    // Subtle animated divider line
+    ctx.shadowColor = 'transparent';
+    const lineHalfW = Math.round(44 * scale * Math.min(1, frame.introProgress * 4.5));
+    ctx.strokeStyle = theme.isDark ? 'rgba(255, 255, 255, 0.42)' : 'rgba(17, 24, 39, 0.32)';
+    ctx.lineWidth = Math.max(1.5, 2 * scale);
+    ctx.beginPath();
+    ctx.moveTo(width / 2 - lineHalfW, centerY + 26 * scale);
+    ctx.lineTo(width / 2 + lineHalfW, centerY + 26 * scale);
+    ctx.stroke();
+
+    // Subtitle: custom introSubtitle OR automatic route preview ("Madrid → Tokio · 7 paradas")
+    const firstLeg = timeline.legs[0];
+    const lastLeg = timeline.legs[timeline.legs.length - 1];
+    const autoSub =
+      firstLeg && lastLeg
+        ? `${firstLeg.fromStop.name} → ${lastLeg.toStop.name} · ${timeline.legs.length + 1} paradas`
+        : `${formatDistance(timeline.totalDistanceKm, settings.distanceUnit)}`;
+    const subtitleText = settings.introSubtitle?.trim() || autoSub;
+
+    ctx.fillStyle = subFg;
+    ctx.font = `600 ${Math.round(16 * scale)}px ${fontFamily}`;
+    ctx.shadowColor = theme.isDark ? 'rgba(0, 0, 0, 0.55)' : 'rgba(255, 255, 255, 0.75)';
+    ctx.shadowBlur = 10 * scale;
+    ctx.fillText(subtitleText, width / 2, centerY + 52 * scale, width - safePadX * 2);
+
+    // Secondary pill showing total distance & countries count
+    const metaText = `${formatDistance(timeline.totalDistanceKm, settings.distanceUnit)} · ${
+      timeline.uniqueCountries.length
+    } ${timeline.uniqueCountries.length === 1 ? 'país' : 'países'}`;
+    ctx.shadowColor = 'transparent';
+    ctx.font = `600 ${Math.round(12.5 * scale)}px ${fontFamily}`;
+    const pillW = ctx.measureText(metaText).width + 26 * scale;
+    const pillH = Math.round(28 * scale);
+    const pillY = centerY + 86 * scale;
+    drawRoundedRect(ctx, width / 2 - pillW / 2, pillY - pillH / 2, pillW, pillH, pillH / 2);
+    ctx.fillStyle = theme.hudPillBg;
+    ctx.fill();
+    ctx.strokeStyle = theme.isDark ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.08)';
+    ctx.lineWidth = Math.max(1, scale);
+    ctx.stroke();
+    ctx.fillStyle = theme.hudPillText;
+    ctx.fillText(metaText, width / 2, pillY + 0.5 * scale);
+
+    ctx.restore();
+  }
+
   // 2. FLOATING CITY / COUNTRY LABEL + LEG DISTANCE BADGE
-  if (settings.showCityLabels && frame.phase !== 'outro' && frame.activeStop) {
+  if (
+    settings.showCityLabels &&
+    frame.phase !== 'outro' &&
+    frame.introOpacity < 0.25 &&
+    frame.activeStop
+  ) {
     const labelStop: TripStop =
       frame.phase === 'travel' && frame.legTravelProgress > 0.35 && frame.destinationStop
         ? frame.destinationStop
@@ -269,9 +367,9 @@ export function drawHudOverlay(
   }
 
   // 4. BOTTOM-LEFT CUMULATIVE DISTANCE ODOMETER
-  if (settings.showDistance && frame.outroOpacity < 0.85) {
+  if (settings.showDistance && frame.outroOpacity < 0.85 && frame.introOpacity < 0.85) {
     ctx.save();
-    ctx.globalAlpha = 1 - frame.outroOpacity;
+    ctx.globalAlpha = (1 - frame.outroOpacity) * (1 - frame.introOpacity);
     const distStr = formatDistance(frame.cumulativeDistanceKm, settings.distanceUnit);
     ctx.font = `700 ${Math.round(21 * scale)}px ${fontFamily}`;
     ctx.textAlign = 'left';
@@ -305,38 +403,45 @@ export function drawHudOverlay(
     ctx.restore();
   }
 
-  // 6. CINEMATIC OUTRO SUMMARY CARD ("En resumen")
+  // 6. CINEMATIC OUTRO SUMMARY CARD ("En resumen") with smooth lift & longer readable hold
   if (frame.outroOpacity > 0.01 && settings.outroSummary) {
     ctx.save();
     ctx.globalAlpha = frame.outroOpacity;
 
-    const cardW = Math.min(width - safePadX * 2, Math.round(410 * scale));
-    const cardH = Math.round(210 * scale);
+    const hasOutroSub = Boolean(settings.outroSubtitle?.trim());
+    const cardW = Math.min(width - safePadX * 2, Math.round(426 * scale));
+    const cardH = Math.round((hasOutroSub ? 248 : 222) * scale);
+    const slideUp = (1 - frame.outroOpacity) * 22 * scale;
     const cardX = (width - cardW) / 2;
-    const cardY = height - safePadY - cardH - Math.round(18 * scale);
-    const radius = Math.round(22 * scale);
+    const cardY = height - safePadY - cardH - Math.round(18 * scale) + slideUp;
+    const radius = Math.round(24 * scale);
 
     drawRoundedRect(ctx, cardX, cardY, cardW, cardH, radius);
-    ctx.fillStyle = theme.isDark ? 'rgba(14, 17, 23, 0.84)' : 'rgba(255, 255, 255, 0.88)';
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.38)';
-    ctx.shadowBlur = 32 * scale;
+    ctx.fillStyle = theme.isDark ? 'rgba(12, 15, 22, 0.88)' : 'rgba(255, 255, 255, 0.92)';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.42)';
+    ctx.shadowBlur = 34 * scale;
     ctx.shadowOffsetY = 12 * scale;
     ctx.fill();
 
     ctx.shadowColor = 'transparent';
-    ctx.strokeStyle = theme.isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.1)';
+    ctx.strokeStyle = theme.isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.1)';
     ctx.lineWidth = Math.max(1, 1.4 * scale);
     ctx.stroke();
 
     const fg = theme.isDark ? '#F8FAFC' : '#111827';
-    const muted = theme.isDark ? 'rgba(226, 232, 240, 0.68)' : 'rgba(55, 65, 81, 0.72)';
+    const muted = theme.isDark ? 'rgba(226, 232, 240, 0.72)' : 'rgba(55, 65, 81, 0.75)';
 
     // Title
     ctx.fillStyle = fg;
-    ctx.font = `800 ${Math.round(22 * scale)}px ${fontFamily}`;
+    ctx.font = `800 ${Math.round(23 * scale)}px ${fontFamily}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    ctx.fillText(settings.title || 'Resumen del viaje', width / 2, cardY + 24 * scale, cardW - 36 * scale);
+    ctx.fillText(
+      settings.title || 'Resumen del viaje',
+      width / 2,
+      cardY + 22 * scale,
+      cardW - 36 * scale
+    );
 
     // Country flags strip
     const flagsStr = timeline.uniqueCountries
@@ -344,14 +449,14 @@ export function drawHudOverlay(
       .map((c) => countryCodeToFlag(c.code))
       .join('  ');
     ctx.font = `600 ${Math.round(20 * scale)}px ${fontFamily}`;
-    ctx.fillText(flagsStr, width / 2, cardY + 60 * scale, cardW - 32 * scale);
+    ctx.fillText(flagsStr, width / 2, cardY + 58 * scale, cardW - 32 * scale);
 
     // Hairline divider
     ctx.strokeStyle = theme.isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)';
     ctx.lineWidth = Math.max(1, 1 * scale);
     ctx.beginPath();
-    ctx.moveTo(cardX + 24 * scale, cardY + 104 * scale);
-    ctx.lineTo(cardX + cardW - 24 * scale, cardY + 104 * scale);
+    ctx.moveTo(cardX + 24 * scale, cardY + 100 * scale);
+    ctx.lineTo(cardX + cardW - 24 * scale, cardY + 100 * scale);
     ctx.stroke();
 
     // 3 Stats Columns: Distance | Paradas | Países
@@ -366,12 +471,34 @@ export function drawHudOverlay(
       const cx = cardX + colW * idx + colW / 2;
       ctx.fillStyle = fg;
       ctx.font = `800 ${Math.round(20 * scale)}px ${fontFamily}`;
-      ctx.fillText(st.value, cx, cardY + 124 * scale, colW - 14 * scale);
+      ctx.fillText(st.value, cx, cardY + 118 * scale, colW - 14 * scale);
 
       ctx.fillStyle = muted;
       ctx.font = `500 ${Math.round(12.5 * scale)}px ${fontFamily}`;
-      ctx.fillText(st.label, cx, cardY + 156 * scale, colW - 14 * scale);
+      ctx.fillText(st.label, cx, cardY + 149 * scale, colW - 14 * scale);
     });
+
+    // Route start -> end footer line
+    const firstLeg = timeline.legs[0];
+    const lastLeg = timeline.legs[timeline.legs.length - 1];
+    if (firstLeg && lastLeg) {
+      ctx.fillStyle = muted;
+      ctx.font = `600 ${Math.round(12.5 * scale)}px ${fontFamily}`;
+      const routeLine = `${firstLeg.fromStop.name}  →  ${lastLeg.toStop.name}`;
+      ctx.fillText(routeLine, width / 2, cardY + 184 * scale, cardW - 40 * scale);
+    }
+
+    // Optional closing message ("¡Hasta la próxima aventura!")
+    if (hasOutroSub) {
+      ctx.fillStyle = fg;
+      ctx.font = `600 ${Math.round(13.5 * scale)}px ${fontFamily}`;
+      ctx.fillText(
+        settings.outroSubtitle.trim(),
+        width / 2,
+        cardY + 212 * scale,
+        cardW - 40 * scale
+      );
+    }
 
     ctx.restore();
   }

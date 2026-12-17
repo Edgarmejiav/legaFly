@@ -398,15 +398,102 @@ export const CustomizePanel: React.FC<CustomizePanelProps> = ({
               </div>
             </div>
             <ToggleRow
-              label="Final «En resumen»"
-              checked={settings.outroSummary}
-              onChange={(v) => onChange({ outroSummary: v })}
-            />
-            <ToggleRow
               label="Marca LegaFly"
               checked={settings.watermark}
               onChange={(v) => onChange({ watermark: v })}
             />
+          </div>
+        </div>
+      </div>
+
+      {/* Intro & Outro Timing and Custom Captions */}
+      <div>
+        <h3 className="text-xs font-semibold text-[#8E95A2] px-1 mb-2">
+          Inicio y final del vídeo
+        </h3>
+        <div className="rounded-2xl bg-[#171A20] border border-white/7 px-4 py-3 space-y-3">
+          {/* Intro Card */}
+          <div>
+            <ToggleRow
+              label="Portada de entrada"
+              checked={settings.introCard}
+              onChange={(v) => onChange({ introCard: v })}
+            />
+            {settings.introCard && (
+              <div className="space-y-2.5 pb-2 pt-1">
+                <div>
+                  <div className="flex items-center justify-between text-xs text-[#8E95A2] mb-1.5">
+                    <span>Duración de entrada</span>
+                    <span className="font-mono-num text-white/85">{settings.introDuration}s</span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1 p-1 rounded-full bg-[#101216] border border-white/6">
+                    {[2.5, 4, 5.5, 7].map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() => onChange({ introDuration: sec })}
+                        className={`py-1 rounded-full text-xs font-semibold tabular-nums transition cursor-pointer ${
+                          settings.introDuration === sec
+                            ? 'bg-[#383D49] text-white'
+                            : 'text-[#8E95A2] hover:text-white'
+                        }`}
+                      >
+                        {sec}s
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  value={settings.introSubtitle}
+                  onChange={(e) => onChange({ introSubtitle: e.target.value })}
+                  placeholder="Subtítulo inicial (opcional, ej. Mi aventura 2026)"
+                  className="w-full px-3 py-2 rounded-xl bg-[#101216] border border-white/10 text-xs text-white placeholder-[#6A7180] focus:outline-none focus:border-white/30"
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Outro Card */}
+          <div className="border-t border-white/7 pt-1">
+            <ToggleRow
+              label="Final «En resumen»"
+              checked={settings.outroSummary}
+              onChange={(v) => onChange({ outroSummary: v })}
+            />
+            {settings.outroSummary && (
+              <div className="space-y-2.5 pb-1 pt-1">
+                <div>
+                  <div className="flex items-center justify-between text-xs text-[#8E95A2] mb-1.5">
+                    <span>Duración de salida</span>
+                    <span className="font-mono-num text-white/85">{settings.outroDuration}s</span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1 p-1 rounded-full bg-[#101216] border border-white/6">
+                    {[3, 5, 7, 9].map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() => onChange({ outroDuration: sec })}
+                        className={`py-1 rounded-full text-xs font-semibold tabular-nums transition cursor-pointer ${
+                          settings.outroDuration === sec
+                            ? 'bg-[#383D49] text-white'
+                            : 'text-[#8E95A2] hover:text-white'
+                        }`}
+                      >
+                        {sec}s
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  value={settings.outroSubtitle}
+                  onChange={(e) => onChange({ outroSubtitle: e.target.value })}
+                  placeholder="Mensaje de cierre (opcional, ej. ¡Hasta el próximo viaje!)"
+                  className="w-full px-3 py-2 rounded-xl bg-[#101216] border border-white/10 text-xs text-white placeholder-[#6A7180] focus:outline-none focus:border-white/30"
+                />
+              </div>
+            )}
           </div>
         </div>
       </div>
