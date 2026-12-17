@@ -2,22 +2,109 @@
 <html lang="es" class="dark">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>LegaFly — Vídeo de Viajes 3D</title>
-    <link
-      rel="icon"
-      type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23090A0C'/%3E%3Cpath d='M48 16L26 30l-10-4-4 4 10 8-2 10 4 2 8-8 10 10 4-4-4-10L48 16z' fill='%23FFFFFF'/%3E%3C/svg%3E"
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+
+    <!-- Primary SEO -->
+    <title>LegaFly — Vídeo de Viajes 3D sobre Globo Interactivo</title>
+    <meta
+      name="description"
+      content="Convierte cada vuelo, viaje en coche, tren y crucero en un vídeo espectacular sobre un globo 3D. 8 estilos de mapa (Satellite, Midnight, Rose y más), formatos 9:16, 4:5, 1:1 y 16:9 a 60 fps y exportación directa a MP4 sin cuentas ni rastreo."
     />
+    <meta
+      name="keywords"
+      content="LegaFly, vídeo de viajes 3D, mapa de viajes animado, globo 3D viajes, travel recap video, animación rutas vuelos tren coche barco, exportar vídeo viajes MP4, reels viajes 3D, TikTok travel map"
+    />
+    <meta name="author" content="LegaFly" />
+    <meta name="application-name" content="LegaFly" />
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
+    <meta name="theme-color" content="#090A0C" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="LegaFly" />
+
+    <!-- Open Graph / Facebook / WhatsApp / LinkedIn -->
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="es_ES" />
+    <meta property="og:site_name" content="LegaFly" />
+    <meta property="og:title" content="LegaFly — Vídeo de Viajes 3D" />
+    <meta
+      property="og:description"
+      content="Convierte cada vuelo, ruta en coche, tren o barco en un vídeo cinematográfico sobre un globo 3D. Exporta en MP4 a 60 fps directo desde tu navegador."
+    />
+    <meta property="og:image" content="/og-image.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="LegaFly — Creador web de vídeos de viajes 3D sobre globo interactivo" />
+
+    <!-- Twitter / X Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="LegaFly — Vídeo de Viajes 3D" />
+    <meta
+      name="twitter:description"
+      content="Crea tu travel recap en 3D con arcos de vuelo, rutas por carretera, tren y barco. 8 estilos de mapa y exportación a MP4 60 fps."
+    />
+    <meta name="twitter:image" content="/og-image.png" />
+    <meta name="twitter:image:alt" content="LegaFly — Vídeo de Viajes 3D" />
+
+    <!-- Icons & PWA Manifest -->
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+
+    <!-- Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
     />
+
+    <!-- Structured Data (JSON-LD) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "LegaFly — Vídeo de Viajes 3D",
+        "alternateName": "LegaFly",
+        "applicationCategory": "MultimediaApplication",
+        "applicationSubCategory": "Travel Video Editor",
+        "operatingSystem": "Any",
+        "browserRequirements": "Requires WebGL and HTML5 Canvas (WebCodecs recommended for MP4 export)",
+        "inLanguage": "es",
+        "isAccessibleForFree": true,
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "EUR"
+        },
+        "description": "Aplicación web para transformar vuelos, viajes en coche, tren y crucero en vídeos 3D sobre un globo interactivo con 8 estilos de mapa y exportación a MP4 a 60 fps.",
+        "featureList": [
+          "Globo 3D interactivo con 8 estilos: Graphite, Midnight, Light, Rose, Sage, Ocean, Nature y Satellite HD",
+          "6 vehículos 3D: Avión Jet, Avión Jumbo, Coche, Autobús, Tren y Barco",
+          "Formatos listos para compartir: 9:16, 4:5, 1:1 y 16:9 a 30 y 60 fps",
+          "Control de velocidad 0.6x a 3x y cámara cinemática o cenital",
+          "Exportación local a MP4 (H.264), WebM y póster PNG sin cuentas ni rastreo"
+        ]
+      }
+    </script>
   </head>
   <body class="bg-[#090A0C] text-[#F5F6F8] antialiased selection:bg-white/20">
     <div id="root"></div>
+    <noscript>
+      <main style="max-width: 680px; margin: 48px auto; padding: 24px; font-family: sans-serif; color: #f5f6f8;">
+        <h1>LegaFly — Vídeo de Viajes 3D</h1>
+        <p>
+          Convierte cada vuelo, viaje en coche, tren y crucero en un vídeo espectacular sobre un globo 3D.
+          Elige entre 8 estilos de mapa (Graphite, Midnight, Light, Rose, Sage, Ocean, Nature y Satellite),
+          personaliza la velocidad y exporta en 9:16, 4:5, 1:1 o 16:9 a 60 fps directamente desde tu navegador.
+        </p>
+        <p>Activa JavaScript para usar el editor 3D interactivo de LegaFly.</p>
+      </main>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
